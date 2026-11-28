@@ -1,8 +1,10 @@
 # PLAN.md — Plan de Desarrollo de AI KeyVault
 
 **Versión:** 1.1.0 — Primera Etapa Completada (documento histórico del backend)
-**Última actualización:** 2026-11-25
+**Última actualización:** 2026-11-28
 **Estado:** ✅ Backend operativo en VPS `198.211.97.243:3010`. 🟡 La app de escritorio (etapa 2) vive en `PLAN2.md`.
+
+> **Nota de vigencia (2026-11-28):** Los endpoints legados usuario-global de Fase 2 (`POST /api/devices/register` y `GET/POST /api/vault/sync`) fueron retirados del servidor; la sincronización actual es multi-usuario por `username` vía `POST /api/auth/vault` y `POST /api/auth/vault/download` (ver [`PLAN2.md`](PLAN2.md) y [`flujo-datos-ai-keyvault.md`](flujo-datos-ai-keyvault.md)).
 
 > **Cómo leer este documento**
 > - Cubre **solo la etapa 1 (backend)**. Está congelado: no se le agregan fases nuevas. El estado de la app de escritorio vive únicamente en `PLAN2.md`.

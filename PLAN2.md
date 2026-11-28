@@ -736,3 +736,18 @@ Cada una se detalla en su propio momento, con una sesión por sub-paso. Orden fi
 | 6.5 | Chat de consumo | ⏸ | Sin API pública |
 | 9 / Fase 9 | Claude, Gemini, OpenCode, Grok | ⏸ | Etapa 3 (D-10) |
 | 13 | Instalador firmado y versión portable | ✅ | **Fase 28**: `.zip` portable + firma Authenticode opcional en CI |
+
+---
+
+## Actualización post-Fase 28 — Sync inteligente y eliminación de legado (2026-11-28)
+
+- **Eliminación de flujo legado usuario-global:** retirados del servidor (`server/src/routes.rs`, `server/src/main.rs`) y del cliente desktop los endpoints `POST /api/devices/register` y `GET/POST /api/vault/sync` (`vault_snapshots`). Toda sincronización de bóveda exige sesión autenticada de usuario en `user_vaults`.
+- **Descarga autenticada de bóveda:** agregado `POST /api/auth/vault/download` en el servidor para consultar `user_vaults` por `username` y `auth_key_hex`.
+- **Unicidad estricta de cuentas por `(provider, email)`:** `crates/core/src/vault.rs` (`find_by_provider_email`, `add_account`, `update_account`) y `apps/desktop/src-tauri/src/commands/vault.rs` (`update_vault_account`, `add_agy_account_oauth`, `import_current_codex_credential`) impiden duplicados con el mismo proveedor y correo (case-insensitive); el `alias` (nombre) es libremente editable/repetible.
+- **Sincronización bidireccional inteligente (`sync_vault_smart` / `merge_remote_state`):**
+  1. Descarga el estado remoto de `user_vaults` (`POST /api/auth/vault/download`).
+  2. Fusiona en RAM cuentas por clave única `(provider, email)` con *Last-Write-Wins* (`updated_at`) y `VaultTombstone` cifrados (`delete_account`) para que cuentas eliminadas no resuciten desde otra PC.
+  3. Si hubo cambios locales, guarda `vault.json`, regenera `identity-map.enc` y emite `vault-reloaded` (hot-reload en `AccountsPage` sin pedir contraseña).
+  4. Sube al VPS (`POST /api/auth/vault`) únicamente si el servidor necesita cambios locales.
+- **Botón único y automatización:** `SettingsPage.tsx` muestra el indicador de auto-sync (configurable 5–60 min, default 15 min) y un único botón **`🔄 Sincronizar ahora`** (`sync_vault_now`). El mismo flujo inteligente corre en el timer automático (`start_vault_autosync`), al cerrar la app (`RunEvent::Exit`), al modificar cuentas y antes de `global_logout` (que luego elimina `vault.json`, `session.json`, `identity-map.enc/.key` y `dpapi.cache` locales).
+- **Documentación:** mapa completo de flujo de datos y tablas en [`flujo-datos-ai-keyvault.md`](flujo-datos-ai-keyvault.md).

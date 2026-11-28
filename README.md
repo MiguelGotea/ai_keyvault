@@ -24,7 +24,7 @@
 
 ---
 
-## 📦 Estado del proyecto — 2026-11-26
+## 📦 Estado del proyecto — 2026-11-28
 
 ### Primera etapa: Backend + API (✅ Completada)
 
@@ -81,7 +81,7 @@
 
 | Funcionalidad | Estado | Endpoint |
 |---------------|--------|----------|
-| 🔒 Bóveda cifrada sync | ✅ | `POST/GET /api/vault/sync` |
+| 🔒 Bóveda cifrada sync (por usuario) | ✅ | `POST /api/auth/vault`, `POST /api/auth/vault/download` |
 | 📊 Cuota multi-cuenta | ✅ | `GET /api/quota/readings/:id` |
 | 🔔 Alert log | ✅ | `GET/POST /api/alerts` |
 | 💬 Chats agy + Codex | ✅ | `GET /api/chats/:id` |
@@ -120,12 +120,12 @@ La app de escritorio **Tauri 2** (Rust + React/TypeScript) está operativa. Cons
 - 🏓 `/ping` — cuentas que necesitan ping + ejecución manual
 - 💬 `/chats` — chats activos por cuenta y dispositivo
 - 📈 `/stats` — comparativa de burn rate + heatmap semanal
-- ⚙️ `/settings` — URL VPS, autobloqueo (opt-in), DPAPI (opt-in), sync manual de bóveda
+- ⚙️ `/settings` — autobloqueo (opt-in), DPAPI (opt-in), auto-sync de bóveda y botón único «Sincronizar ahora»
 
 **Arquitectura de seguridad:**
 - Autobloqueo (opt-in): timer Rust → evento `autolock` → `lock_vault` + `zeroize`. El poller **sigue corriendo**.
 - DPAPI: desactivado por defecto. Con advertencia explícita.
-- Vault sync: la bóveda local se sube al VPS cifrada (conocimiento cero — el servidor no puede descifrarla).
+- Vault sync inteligente: descarga del VPS → fusión en RAM por `(proveedor, correo)` (*Last-Write-Wins* con `updated_at` y tombstones de eliminación) → subida cifrada por usuario (`user_vaults`, conocimiento cero). Se ejecuta en automático (cada N min y al cerrar), al modificar cuentas, al cerrar sesión global y desde el botón único «Sincronizar ahora».
 
 **Pendiente:** ver `PLAN2.md` (Fase 18 y «Matriz de cumplimiento del prompt original»). Incluye la firma de código para eliminar el aviso de SmartScreen.
 
@@ -195,6 +195,7 @@ ai_keyvault/
 ## 📖 Documentación adicional
 
 - [`docs/manual-de-usuario.md`](docs/manual-de-usuario.md) — **Manual completo de usuario final** (todas las pantallas y funciones)
+- [`flujo-datos-ai-keyvault.md`](flujo-datos-ai-keyvault.md) — **Mapa completo de flujo de datos** (VPS, sync inteligente, poller, chats y respaldos)
 - [`docs/firma-y-portable.md`](docs/firma-y-portable.md) — Edición portable y firma Authenticode en CI
 - [`CLAUDE.md`](CLAUDE.md) — Reglas de trabajo para el agente de desarrollo
 - [`PLAN.md`](PLAN.md) — Historia del backend (etapa 1, congelado)
