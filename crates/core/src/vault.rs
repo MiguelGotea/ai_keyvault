@@ -4,8 +4,31 @@ use crate::kdf::{derive_keys, generate_salt, AuthKey, KdfParams};
 use crate::recovery::RecoveryKey;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 use zeroize::Zeroize;
+
+/// Registro de eliminación para evitar que cuentas borradas resuciten al sincronizar entre PCs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultTombstone {
+    pub provider: String,
+    pub encrypted_email: EncryptedField,
+    pub deleted_at: DateTime<Utc>,
+}
+
+/// Resultado de fusionar el estado local de la bóveda con el del VPS.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeOutcome {
+    pub local_changed: bool,
+    pub remote_needs_upload: bool,
+    pub added_from_remote: usize,
+    pub updated_from_remote: usize,
+    pub removed_by_tombstone: usize,
+}
+
+fn account_key(provider: &str, email: &str) -> (String, String) {
+    (provider.trim().to_lowercase(), email.trim().to_lowercase())
+}
 
 /// Cuenta y credenciales cifradas almacenadas en la bóveda
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +57,8 @@ pub struct EncryptedVaultState {
     pub wrapped_vault_key_master: WrappedKey,
     pub wrapped_vault_key_recovery: WrappedKey,
     pub accounts: Vec<VaultAccount>,
+    #[serde(default)]
+    pub tombstones: Vec<VaultTombstone>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -67,6 +92,7 @@ impl Vault {
             wrapped_vault_key_master: wrapped_master,
             wrapped_vault_key_recovery: wrapped_recovery,
             accounts: Vec::new(),
+            tombstones: Vec::new(),
             updated_at: Utc::now(),
         };
 
@@ -141,7 +167,26 @@ impl Vault {
         Ok(())
     }
 
-    /// Agrega o actualiza una cuenta con sus campos cifrados individualmente
+    /// Busca una cuenta existente por clave única `(provider, email)` sin importar mayúsculas o espacios.
+    pub fn find_by_provider_email(&self, provider: &str, email: &str) -> Result<Option<Uuid>> {
+        let vk = self.unlocked_key.as_ref().ok_or(VaultError::VaultLocked)?;
+        let target = account_key(provider, email);
+        for acc in &self.state.accounts {
+            if acc.provider.trim().eq_ignore_ascii_case(&target.0) {
+                if let Ok(bytes) = vk.decrypt_field(&acc.encrypted_email) {
+                    if let Ok(acc_email) = String::from_utf8(bytes) {
+                        if acc_email.trim().to_lowercase() == target.1 {
+                            return Ok(Some(acc.id));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Agrega una cuenta nueva con sus campos cifrados individualmente.
+    /// Rechaza duplicados con el mismo `(provider, email)`.
     pub fn add_account(
         &mut self,
         provider: &str,
@@ -151,12 +196,21 @@ impl Vault {
         tokens_json: Option<&str>,
         notes: Option<&str>,
     ) -> Result<Uuid> {
+        let target_key = account_key(provider, email);
+        if self.find_by_provider_email(provider, email)?.is_some() {
+            return Err(VaultError::DuplicateAccount {
+                provider: provider.trim().to_string(),
+                email: email.trim().to_string(),
+            });
+        }
+
         let vk = self.unlocked_key.as_ref().ok_or(VaultError::VaultLocked)?;
         let account_id = Uuid::new_v4();
         let now = Utc::now();
 
+        let clean_email = email.trim();
         let aad_email = format!("{}:1:email", account_id);
-        let enc_email = vk.encrypt_field(email.as_bytes(), &aad_email)?;
+        let enc_email = vk.encrypt_field(clean_email.as_bytes(), &aad_email)?;
 
         let enc_password = if let Some(p) = password {
             let aad_p = format!("{}:1:password", account_id);
@@ -194,6 +248,19 @@ impl Vault {
         };
 
         self.state.accounts.push(account);
+        // Si había un tombstone previo para este (provider, email), eliminarlo porque se volvió a crear.
+        self.state.tombstones.retain(|t| {
+            if !t.provider.trim().eq_ignore_ascii_case(&target_key.0) {
+                return true;
+            }
+            match vk.decrypt_field(&t.encrypted_email) {
+                Ok(b) => match String::from_utf8(b) {
+                    Ok(e) => e.trim().to_lowercase() != target_key.1,
+                    Err(_) => true,
+                },
+                Err(_) => true,
+            }
+        });
         self.state.updated_at = now;
         Ok(account_id)
     }
@@ -283,7 +350,7 @@ impl Vault {
     }
 
     /// Actualiza alias, correo, contraseña, notas, detalles y fin de suscripción de una cuenta existente.
-    /// Conserva `encrypted_tokens` intacto.
+    /// Conserva `encrypted_tokens` intacto y rechaza duplicados de `(provider, email)`.
     #[allow(clippy::too_many_arguments)]
     pub fn update_account(
         &mut self,
@@ -297,6 +364,24 @@ impl Vault {
     ) -> Result<()> {
         let vk = self.unlocked_key.as_ref().ok_or(VaultError::VaultLocked)?;
         let now = Utc::now();
+        let clean_email = email.trim();
+
+        let target_provider = self
+            .state
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .map(|a| a.provider.clone())
+            .ok_or(VaultError::DecryptionFailed)?;
+
+        if let Some(existing_id) = self.find_by_provider_email(&target_provider, clean_email)? {
+            if existing_id != account_id {
+                return Err(VaultError::DuplicateAccount {
+                    provider: target_provider,
+                    email: clean_email.to_string(),
+                });
+            }
+        }
 
         let acc = self
             .state
@@ -306,7 +391,7 @@ impl Vault {
             .ok_or(VaultError::DecryptionFailed)?;
 
         let aad_email = format!("{}:1:email", account_id);
-        acc.encrypted_email = vk.encrypt_field(email.as_bytes(), &aad_email)?;
+        acc.encrypted_email = vk.encrypt_field(clean_email.as_bytes(), &aad_email)?;
 
         acc.encrypted_password = match password.filter(|p| !p.is_empty()) {
             Some(p) => Some(vk.encrypt_field(p.as_bytes(), &format!("{}:1:password", account_id))?),
@@ -331,6 +416,219 @@ impl Vault {
         acc.updated_at = now;
         self.state.updated_at = now;
         Ok(())
+    }
+
+    /// Elimina una cuenta por UUID y registra un tombstone para evitar que resucite al sincronizar.
+    pub fn delete_account(&mut self, account_id: Uuid) -> Result<bool> {
+        let vk = self.unlocked_key.as_ref().ok_or(VaultError::VaultLocked)?;
+        let Some(pos) = self.state.accounts.iter().position(|a| a.id == account_id) else {
+            return Ok(false);
+        };
+        let removed = self.state.accounts.remove(pos);
+        let now = Utc::now();
+
+        if let Ok(email_bytes) = vk.decrypt_field(&removed.encrypted_email) {
+            if let Ok(email_str) = String::from_utf8(email_bytes) {
+                let target_key = account_key(&removed.provider, &email_str);
+                self.state.tombstones.retain(|t| {
+                    if !t.provider.trim().eq_ignore_ascii_case(&target_key.0) {
+                        return true;
+                    }
+                    match vk.decrypt_field(&t.encrypted_email) {
+                        Ok(b) => match String::from_utf8(b) {
+                            Ok(e) => e.trim().to_lowercase() != target_key.1,
+                            Err(_) => true,
+                        },
+                        Err(_) => true,
+                    }
+                });
+                self.state.tombstones.push(VaultTombstone {
+                    provider: removed.provider,
+                    encrypted_email: removed.encrypted_email,
+                    deleted_at: now,
+                });
+            }
+        }
+
+        self.state.updated_at = now;
+        Ok(true)
+    }
+
+    /// Fusiona el estado local con el estado remoto descargado del VPS.
+    /// - Clave única de cuenta: `(provider, email)` (case-insensitive).
+    /// - Cuentas nuevas en cualquiera de las dos PCs se conservan (ambas sobreviven).
+    /// - Misma `(provider, email)` en ambos lados: gana el `updated_at` más reciente (Last-Write-Wins).
+    /// - Eliminaciones (`tombstones`) más recientes que `account.updated_at` prevalecen.
+    pub fn merge_remote_state(&mut self, remote: EncryptedVaultState) -> Result<MergeOutcome> {
+        let vk = self.unlocked_key.as_ref().ok_or(VaultError::VaultLocked)?;
+        let mut outcome = MergeOutcome::default();
+
+        // 1. Fusionar tombstones por (provider, email), conservando el deleted_at más reciente
+        let mut tomb_map: HashMap<(String, String), VaultTombstone> = HashMap::new();
+        for t in &self.state.tombstones {
+            if let Ok(b) = vk.decrypt_field(&t.encrypted_email) {
+                if let Ok(email) = String::from_utf8(b) {
+                    let key = account_key(&t.provider, &email);
+                    tomb_map
+                        .entry(key)
+                        .and_modify(|cur| {
+                            if t.deleted_at > cur.deleted_at {
+                                *cur = t.clone();
+                            }
+                        })
+                        .or_insert_with(|| t.clone());
+                }
+            }
+        }
+        for t in &remote.tombstones {
+            if let Ok(b) = vk.decrypt_field(&t.encrypted_email) {
+                if let Ok(email) = String::from_utf8(b) {
+                    let key = account_key(&t.provider, &email);
+                    match tomb_map.get_mut(&key) {
+                        Some(cur) => {
+                            if t.deleted_at > cur.deleted_at {
+                                *cur = t.clone();
+                                outcome.local_changed = true;
+                            } else if cur.deleted_at > t.deleted_at {
+                                outcome.remote_needs_upload = true;
+                            }
+                        }
+                        None => {
+                            tomb_map.insert(key, t.clone());
+                            outcome.local_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        // Si local tenía tombstones que no estaban en remoto
+        for k in tomb_map.keys() {
+            let in_remote = remote.tombstones.iter().any(|t| {
+                vk.decrypt_field(&t.encrypted_email)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .map(|e| account_key(&t.provider, &e) == *k)
+                    .unwrap_or(false)
+            });
+            if !in_remote {
+                outcome.remote_needs_upload = true;
+            }
+        }
+
+        // 2. Indexar cuentas locales y remotas por (provider, email)
+        let mut local_map: HashMap<(String, String), VaultAccount> = HashMap::new();
+        for acc in &self.state.accounts {
+            if let Ok(b) = vk.decrypt_field(&acc.encrypted_email) {
+                if let Ok(email) = String::from_utf8(b) {
+                    let key = account_key(&acc.provider, &email);
+                    local_map
+                        .entry(key)
+                        .and_modify(|cur| {
+                            // Deduplicar si había duplicados locales previos
+                            outcome.local_changed = true;
+                            outcome.remote_needs_upload = true;
+                            if acc.updated_at > cur.updated_at {
+                                *cur = acc.clone();
+                            }
+                        })
+                        .or_insert_with(|| acc.clone());
+                }
+            }
+        }
+
+        let mut remote_map: HashMap<(String, String), VaultAccount> = HashMap::new();
+        for acc in &remote.accounts {
+            if let Ok(b) = vk.decrypt_field(&acc.encrypted_email) {
+                if let Ok(email) = String::from_utf8(b) {
+                    let key = account_key(&acc.provider, &email);
+                    remote_map
+                        .entry(key)
+                        .and_modify(|cur| {
+                            outcome.remote_needs_upload = true;
+                            if acc.updated_at > cur.updated_at {
+                                *cur = acc.clone();
+                            }
+                        })
+                        .or_insert_with(|| acc.clone());
+                }
+            }
+        }
+
+        // 3. Reunir todas las claves únicas y resolver conflictos
+        let mut all_keys: Vec<(String, String)> = local_map.keys().cloned().collect();
+        for k in remote_map.keys() {
+            if !local_map.contains_key(k) {
+                all_keys.push(k.clone());
+            }
+        }
+
+        let mut merged_accounts: Vec<VaultAccount> = Vec::with_capacity(all_keys.len());
+        for key in all_keys {
+            let tomb_dt = tomb_map.get(&key).map(|t| t.deleted_at);
+            let local_raw = local_map.remove(&key);
+            let remote_raw = remote_map.remove(&key);
+
+            let local_alive = match local_raw {
+                Some(acc) => {
+                    if tomb_dt.is_some_and(|dt| dt > acc.updated_at) {
+                        outcome.local_changed = true;
+                        outcome.removed_by_tombstone += 1;
+                        None
+                    } else {
+                        Some(acc)
+                    }
+                }
+                None => None,
+            };
+
+            let remote_alive = match remote_raw {
+                Some(acc) => {
+                    if tomb_dt.is_some_and(|dt| dt > acc.updated_at) {
+                        outcome.remote_needs_upload = true;
+                        None
+                    } else {
+                        Some(acc)
+                    }
+                }
+                None => None,
+            };
+
+            match (local_alive, remote_alive) {
+                (Some(l), None) => {
+                    merged_accounts.push(l);
+                    outcome.remote_needs_upload = true;
+                }
+                (None, Some(r)) => {
+                    merged_accounts.push(r);
+                    outcome.local_changed = true;
+                    outcome.added_from_remote += 1;
+                }
+                (Some(l), Some(r)) => {
+                    if r.updated_at > l.updated_at {
+                        merged_accounts.push(r);
+                        outcome.local_changed = true;
+                        outcome.updated_from_remote += 1;
+                    } else if l.updated_at > r.updated_at {
+                        merged_accounts.push(l);
+                        outcome.remote_needs_upload = true;
+                    } else {
+                        merged_accounts.push(l);
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+
+        if outcome.local_changed {
+            merged_accounts.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+            let mut merged_tombstones: Vec<VaultTombstone> = tomb_map.into_values().collect();
+            merged_tombstones.sort_by(|a, b| a.deleted_at.cmp(&b.deleted_at));
+            self.state.accounts = merged_accounts;
+            self.state.tombstones = merged_tombstones;
+            self.state.updated_at = Utc::now().max(self.state.updated_at).max(remote.updated_at);
+        }
+
+        Ok(outcome)
     }
 }
 
@@ -397,5 +695,125 @@ mod tests {
             reopened.decrypt_account_tokens(id).unwrap().as_deref(),
             Some("{\"fake\":true}")
         );
+    }
+
+    #[test]
+    fn unicidad_por_proveedor_y_correo_permite_mismo_alias() {
+        let (mut vault, _) = Vault::create_new("FakeMasterPass123!", None).expect("create");
+        let id1 = vault
+            .add_account("agy", "Trabajo", "uno@example.com", None, None, None)
+            .expect("add 1");
+        // Mismo alias ("Trabajo") pero distinto correo -> permitido
+        let id2 = vault
+            .add_account("agy", "Trabajo", "dos@example.com", None, None, None)
+            .expect("add 2");
+        assert_ne!(id1, id2);
+
+        // Mismo proveedor + correo (incluso con mayúsculas/espacios) -> rechazado
+        let dup = vault.add_account("AGY", "Otro", " UNO@example.com ", None, None, None);
+        assert!(matches!(dup, Err(VaultError::DuplicateAccount { .. })));
+
+        // Mismo correo en distinto proveedor -> permitido
+        vault
+            .add_account("codex", "Trabajo", "uno@example.com", None, None, None)
+            .expect("add codex");
+
+        // Editar correo hacia otro ya existente en el mismo proveedor -> rechazado
+        let upd_dup =
+            vault.update_account(id2, "Trabajo", "uno@example.com", None, None, None, None);
+        assert!(matches!(upd_dup, Err(VaultError::DuplicateAccount { .. })));
+    }
+
+    #[test]
+    fn merge_cuentas_nuevas_conflictos_y_eliminaciones() {
+        // Simula dos PCs que parten del mismo estado base
+        let (mut pc_a, _) = Vault::create_new("FakeMasterPass123!", None).expect("create");
+        let shared_id = pc_a
+            .add_account("agy", "Base", "base@example.com", None, None, None)
+            .expect("base");
+        let base_state = pc_a.state().clone();
+
+        let mut pc_b = Vault::load_locked(base_state);
+        pc_b.unlock_with_password("FakeMasterPass123!")
+            .expect("unlock b");
+
+        // PC-A agrega cuenta_a y edita Base primero
+        pc_a.add_account("agy", "Solo A", "solo-a@example.com", None, None, None)
+            .expect("add a");
+        pc_a.update_account(
+            shared_id,
+            "Edit A",
+            "base@example.com",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("edit a");
+
+        // PC-B agrega cuenta_b y edita Base después (más reciente), y también agrega la misma cuenta que A con distinto alias
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        pc_b.add_account("codex", "Solo B", "solo-b@example.com", None, None, None)
+            .expect("add b");
+        pc_b.update_account(
+            shared_id,
+            "Edit B",
+            "base@example.com",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("edit b");
+        // Misma (agy, misma@example.com) creada en ambas PCs -> gana B por ser más reciente
+        pc_a.add_account("agy", "Misma en A", "misma@example.com", None, None, None)
+            .expect("misma a");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        pc_b.add_account("agy", "Misma en B", "misma@example.com", None, None, None)
+            .expect("misma b");
+
+        // Merge en PC-A con estado de PC-B
+        let outcome = pc_a
+            .merge_remote_state(pc_b.state().clone())
+            .expect("merge");
+        assert!(outcome.local_changed);
+        assert!(outcome.remote_needs_upload);
+        assert_eq!(outcome.added_from_remote, 1); // solo-b
+        assert_eq!(outcome.updated_from_remote, 2); // base + misma
+
+        // Deben existir 4 cuentas únicas: base, solo-a, solo-b, misma
+        assert_eq!(pc_a.state().accounts.len(), 4);
+        let base_acc = pc_a
+            .state()
+            .accounts
+            .iter()
+            .find(|a| pc_a.decrypt_account_email(a.id).unwrap() == "base@example.com")
+            .unwrap();
+        assert_eq!(base_acc.alias, "Edit B");
+        let misma_acc = pc_a
+            .state()
+            .accounts
+            .iter()
+            .find(|a| pc_a.decrypt_account_email(a.id).unwrap() == "misma@example.com")
+            .unwrap();
+        assert_eq!(misma_acc.alias, "Misma en B");
+
+        // Eliminación con tombstone: PC-A borra solo-b y PC-B hace merge -> no resucita
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let solo_b_id = pc_a
+            .find_by_provider_email("codex", "solo-b@example.com")
+            .unwrap()
+            .unwrap();
+        assert!(pc_a.delete_account(solo_b_id).unwrap());
+
+        let outcome_b = pc_b
+            .merge_remote_state(pc_a.state().clone())
+            .expect("merge b");
+        assert!(outcome_b.local_changed);
+        assert_eq!(outcome_b.removed_by_tombstone, 1);
+        assert!(pc_b
+            .find_by_provider_email("codex", "solo-b@example.com")
+            .unwrap()
+            .is_none());
     }
 }

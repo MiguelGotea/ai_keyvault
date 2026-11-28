@@ -19,6 +19,9 @@ pub enum VaultError {
     #[error("La bóveda está bloqueada. Debe desbloquearse primero")]
     VaultLocked,
 
+    #[error("Ya existe una cuenta de {provider} con el correo '{email}'")]
+    DuplicateAccount { provider: String, email: String },
+
     #[error("Error de serialización JSON: {0}")]
     SerializationError(#[from] serde_json::Error),
 

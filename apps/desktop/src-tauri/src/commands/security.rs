@@ -7,14 +7,14 @@
 //! - El poller NO se pausa — sigue corriendo con credenciales del SO.
 //!
 //! VAULT SYNC:
-//! - La bóveda se sincroniza con el VPS via POST /api/vault/sync (cifrada, conocimiento cero).
-//! - Descarga al abrir y sube al guardar cambios.
+//! - Sincronización bidireccional inteligente (descarga del VPS → fusiona por proveedor+correo → sube si hay cambios).
+//! - Se ejecuta automáticamente cada N minutos, al cerrar la app y desde el botón único de sincronización.
 
 use crate::api_client::http_client;
 use crate::commands::vault::VaultState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{command, AppHandle, Emitter, Manager, State};
+use tauri::{command, AppHandle, Emitter, Manager};
 use tokio::time::{sleep, Duration};
 use tracing::info;
 
@@ -74,26 +74,21 @@ pub async fn cancel_autolock_timer() -> Result<(), String> {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct VaultSyncResult {
     pub success: bool,
-    pub direction: String, // "upload" | "download" | "none"
+    pub direction: String, // "merged" | "upload" | "download" | "none"
     pub error: Option<String>,
 }
 
-/// Sube la bóveda cifrada al VPS (conocimiento cero — el servidor no puede descifrarla).
-/// Mapea: POST /api/vault/sync con `{ device_id, encrypted_payload }`.
-pub async fn sync_vault_to_vps(app: &AppHandle) -> Result<(), String> {
-    use crate::commands::vault::{vault_path, SessionAuthState};
+/// Sincronización bidireccional inteligente (conocimiento cero):
+/// 1. Descarga el estado remoto del VPS (`POST /api/auth/vault/download`).
+/// 2. Fusiona en RAM cuentas por clave única `(provider, email)` con Last-Write-Wins (`updated_at`) y tombstones.
+/// 3. Si hubo cambios locales, guarda `vault.json`, actualiza `identity-map.enc` y emite `vault-reloaded`.
+/// 4. Si el remoto necesitaba cambios locales (o aún no existía), sube el estado fusionado (`POST /api/auth/vault`).
+pub async fn sync_vault_smart(app: &AppHandle) -> Result<VaultSyncResult, String> {
+    use crate::commands::vault::{
+        save_vault_state, sync_identity_map, vault_path, SessionAuthState, VaultState,
+    };
+    use ai_keyvault_core::vault::EncryptedVaultState;
 
-    let path = vault_path(app);
-    if !path.exists() {
-        return Err("No hay bóveda local para subir".into());
-    }
-
-    let vault_str =
-        std::fs::read_to_string(&path).map_err(|e| format!("No se pudo leer vault.json: {e}"))?;
-
-    let device_id = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "desktop-win".to_string());
-
-    // Si hay sesión de usuario autenticada (Fase 19), subir a /api/auth/vault
     let session_creds = {
         let state = app.state::<SessionAuthState>();
         let guard = state.auth.lock().unwrap();
@@ -106,8 +101,91 @@ pub async fn sync_vault_to_vps(app: &AppHandle) -> Result<(), String> {
         })
     };
 
-    if let Some((server_url, username, auth_key_hex)) = session_creds {
-        let resp = http_client()
+    let Some((server_url, username, auth_key_hex)) = session_creds else {
+        return Err("No hay sesión activa. Inicia sesión para sincronizar la bóveda.".into());
+    };
+
+    // Verificar que la bóveda está desbloqueada en RAM
+    {
+        let vault_state = app.state::<VaultState>();
+        let guard = vault_state.vault.lock().unwrap();
+        if guard.as_ref().map_or(true, |v| !v.is_unlocked()) {
+            return Err("La bóveda debe estar desbloqueada para sincronizar".into());
+        }
+    }
+
+    let device_id = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "desktop-win".to_string());
+
+    // 1. Descargar bóveda actual del VPS
+    let resp = http_client()
+        .post(&format!("{server_url}/api/auth/vault/download"))
+        .json(&serde_json::json!({
+            "username": username,
+            "auth_key_hex": auth_key_hex,
+            "device_id": device_id,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Error al descargar bóveda de usuario: {e}"))?;
+
+    let status = resp.status();
+    let (local_changed, need_upload) = if status.is_success() {
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Error leyendo respuesta del servidor: {e}"))?;
+
+        let encrypted_payload = body
+            .get("encrypted_payload")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                "La respuesta del servidor no contiene encrypted_payload".to_string()
+            })?;
+
+        let remote_state = serde_json::from_str::<EncryptedVaultState>(encrypted_payload)
+            .map_err(|e| format!("La bóveda descargada tiene formato inválido: {e}"))?;
+
+        let vault_state = app.state::<VaultState>();
+        let mut guard = vault_state.vault.lock().unwrap();
+        let vault = guard
+            .as_mut()
+            .ok_or_else(|| "No hay bóveda cargada en memoria".to_string())?;
+
+        let outcome = vault
+            .merge_remote_state(remote_state)
+            .map_err(|e| format!("Error fusionando bóveda: {e}"))?;
+
+        if outcome.local_changed {
+            save_vault_state(app, vault.state())?;
+            sync_identity_map(app, vault)?;
+            info!(
+                "🔄 Bóveda fusionada localmente (+{} nuevas, ~{} actualizadas, -{} eliminadas)",
+                outcome.added_from_remote,
+                outcome.updated_from_remote,
+                outcome.removed_by_tombstone
+            );
+        }
+
+        (outcome.local_changed, outcome.remote_needs_upload)
+    } else if status.as_u16() == 400 || status.as_u16() == 404 {
+        (false, true)
+    } else {
+        return Err(format!(
+            "Error del servidor al descargar bóveda: {}",
+            status
+        ));
+    };
+
+    // 2. Subir si el VPS necesita cambios locales
+    if need_upload {
+        let path = vault_path(app);
+        if !path.exists() {
+            return Err("No hay bóveda local para subir".into());
+        }
+        let vault_str = std::fs::read_to_string(&path)
+            .map_err(|e| format!("No se pudo leer vault.json: {e}"))?;
+
+        let upload_resp = http_client()
             .post(&format!("{server_url}/api/auth/vault"))
             .json(&serde_json::json!({
                 "username": username,
@@ -119,177 +197,49 @@ pub async fn sync_vault_to_vps(app: &AppHandle) -> Result<(), String> {
             .await
             .map_err(|e| format!("Error al subir bóveda de usuario: {e}"))?;
 
-        if resp.status().is_success() {
-            info!("☁️ Bóveda de usuario sincronizada con VPS");
-            return Ok(());
-        } else {
+        if !upload_resp.status().is_success() {
             return Err(format!(
                 "Error del servidor al sincronizar bóveda: {}",
-                resp.status()
+                upload_resp.status()
             ));
         }
+        info!("☁️ Bóveda de usuario sincronizada con VPS");
     }
 
-    // Sin sesión de usuario — la app siempre requiere cuenta registrada
-    Err("No hay sesión activa. Inicia sesión para sincronizar la bóveda.".into())
+    if local_changed {
+        let _ = app.emit("vault-reloaded", ());
+    }
+
+    let direction = match (local_changed, need_upload) {
+        (true, true) => "merged",
+        (true, false) => "download",
+        (false, true) => "upload",
+        (false, false) => "none",
+    };
+
+    Ok(VaultSyncResult {
+        success: true,
+        direction: direction.into(),
+        error: None,
+    })
 }
 
-/// Sube la bóveda cifrada al VPS (conocimiento cero — el servidor no puede descifrarla).
-/// Mapea: POST /api/vault/sync
-#[command]
-pub async fn upload_vault_sync(
-    app: AppHandle,
-    vault_state: State<'_, VaultState>,
-) -> Result<VaultSyncResult, String> {
-    // Verificar que la bóveda está desbloqueada (solo subir si el usuario está activo)
-    {
-        let guard = vault_state.vault.lock().unwrap();
-        if guard.as_ref().map_or(true, |v| !v.is_unlocked()) {
-            return Ok(VaultSyncResult {
-                success: false,
-                direction: "upload".into(),
-                error: Some("La bóveda debe estar desbloqueada para sincronizar".into()),
-            });
-        }
-    }
+/// Sincroniza la bóveda (descarga → fusiona → sube) con el VPS.
+pub async fn sync_vault_to_vps(app: &AppHandle) -> Result<(), String> {
+    sync_vault_smart(app).await.map(|_| ())
+}
 
-    match sync_vault_to_vps(&app).await {
-        Ok(()) => Ok(VaultSyncResult {
-            success: true,
-            direction: "upload".into(),
-            error: None,
-        }),
+/// Comando Tauri único para sincronización manual completa (descargar, fusionar y subir).
+#[command]
+pub async fn sync_vault_now(app: AppHandle) -> Result<VaultSyncResult, String> {
+    match sync_vault_smart(&app).await {
+        Ok(res) => Ok(res),
         Err(e) => Ok(VaultSyncResult {
             success: false,
-            direction: "upload".into(),
+            direction: "none".into(),
             error: Some(e),
         }),
     }
-}
-
-/// Descarga la bóveda cifrada del VPS, la guarda en disco y recarga el estado en memoria
-/// (hot-reload sin pedir contraseña) para que la UI refleje los cambios de inmediato.
-/// Si hay sesión autenticada usa POST /api/auth/vault/download (tabla user_vaults).
-/// En fallback usa GET /api/vault/sync (legado, sin sesión).
-#[command]
-pub async fn download_vault_sync(app: AppHandle) -> Result<VaultSyncResult, String> {
-    use crate::commands::vault::{vault_path, SessionAuthState, VaultState};
-    use ai_keyvault_core::vault::EncryptedVaultState;
-
-    // ── Helper: aplica hot-reload en memoria y emite evento vault-reloaded ──
-    fn apply_hot_reload(
-        app: &AppHandle,
-        new_state: EncryptedVaultState,
-        path: &std::path::Path,
-        payload_bytes: &[u8],
-    ) -> Result<(), String> {
-        // 1. Guardar en disco
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("No se pudo crear directorio: {e}"))?;
-        }
-        std::fs::write(path, payload_bytes)
-            .map_err(|e| format!("Error guardando bóveda descargada: {e}"))?;
-
-        // 2. Hot-reload en RAM: si la bóveda está desbloqueada, reemplazamos el
-        //    EncryptedVaultState en memoria (cuentas, etc.) sin tocar unlocked_key.
-        //    state_mut() es &mut al campo state, el unlocked_key queda intacto.
-        {
-            let vault_state = app.state::<VaultState>();
-            let mut guard = vault_state.vault.lock().unwrap();
-            if let Some(vault) = &mut *guard {
-                if vault.is_unlocked() {
-                    *vault.state_mut() = new_state;
-                    info!("🔄 Bóveda recargada en memoria sin re-bloquear.");
-                }
-            }
-        }
-
-        // 3. Notificar al frontend para que haga refetch
-        let _ = app.emit("vault-reloaded", ());
-        Ok(())
-    }
-
-    // Si hay sesión de usuario registrado, descargar desde /api/auth/vault/download
-    let session_creds = {
-        let state = app.state::<SessionAuthState>();
-        let guard = state.auth.lock().unwrap();
-        guard.as_ref().map(|a| {
-            (
-                a.server_url.clone(),
-                a.username.clone(),
-                a.auth_key_hex.clone(),
-            )
-        })
-    };
-
-    if let Some((server_url, username, auth_key_hex)) = session_creds {
-        let device_id = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "desktop-win".to_string());
-
-        let resp = http_client()
-            .post(&format!("{server_url}/api/auth/vault/download"))
-            .json(&serde_json::json!({
-                "username": username,
-                "auth_key_hex": auth_key_hex,
-                "device_id": device_id,
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("Error al descargar bóveda de usuario: {e}"))?;
-
-        let status = resp.status();
-        if status.is_success() {
-            let body: serde_json::Value = resp
-                .json()
-                .await
-                .map_err(|e| format!("Error leyendo respuesta del servidor: {e}"))?;
-
-            let encrypted_payload = body
-                .get("encrypted_payload")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    "La respuesta del servidor no contiene encrypted_payload".to_string()
-                })?;
-
-            let new_state = serde_json::from_str::<EncryptedVaultState>(encrypted_payload)
-                .map_err(|e| format!("La bóveda descargada tiene formato inválido: {e}"))?;
-
-            let path = vault_path(&app);
-            apply_hot_reload(&app, new_state, &path, encrypted_payload.as_bytes())?;
-
-            info!(
-                "⬇️ Bóveda de usuario descargada del VPS ({} bytes)",
-                encrypted_payload.len()
-            );
-            return Ok(VaultSyncResult {
-                success: true,
-                direction: "download".into(),
-                error: None,
-            });
-        } else if status.as_u16() == 400 || status.as_u16() == 404 {
-            return Ok(VaultSyncResult {
-                success: true,
-                direction: "none".into(),
-                error: None,
-            });
-        } else {
-            return Ok(VaultSyncResult {
-                success: false,
-                direction: "download".into(),
-                error: Some(format!(
-                    "Error del servidor al descargar bóveda: {}",
-                    status
-                )),
-            });
-        }
-    }
-
-    // Sin sesión de usuario — la app siempre requiere cuenta registrada
-    Ok(VaultSyncResult {
-        success: false,
-        direction: "download".into(),
-        error: Some("No hay sesión activa. Inicia sesión para sincronizar la bóveda.".into()),
-    })
 }
 
 /// Lanza el timer de auto-sincronización periódica de la bóveda en background.

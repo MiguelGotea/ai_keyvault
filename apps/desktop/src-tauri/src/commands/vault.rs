@@ -11,7 +11,6 @@
 
 use ai_keyvault_core::kdf::{derive_keys, KdfParams};
 use ai_keyvault_core::vault::{EncryptedVaultState, Vault};
-use chrono;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -172,7 +171,7 @@ fn vault_exists(app: &AppHandle) -> bool {
     vault_path(app).exists()
 }
 
-fn save_vault_state(app: &AppHandle, state: &EncryptedVaultState) -> Result<(), String> {
+pub(crate) fn save_vault_state(app: &AppHandle, state: &EncryptedVaultState) -> Result<(), String> {
     let path = vault_path(app);
     // Crear directorio si no existe
     if let Some(parent) = path.parent() {
@@ -793,21 +792,6 @@ pub async fn update_vault_account(
         let mut guard = vault_state.vault.lock().unwrap();
         match &mut *guard {
             Some(vault) if vault.is_unlocked() => {
-                let target_provider = vault
-                    .state()
-                    .accounts
-                    .iter()
-                    .find(|a| a.id == uid)
-                    .map(|a| a.provider.clone())
-                    .unwrap_or_default();
-                let duplicate = vault.state().accounts.iter().any(|a| {
-                    a.id != uid && a.provider == target_provider && a.alias == clean_alias
-                });
-                if duplicate {
-                    return Err(format!(
-                        "Ya existe otra cuenta de este proveedor con el alias '{clean_alias}'."
-                    ));
-                }
                 vault
                     .update_account(
                         uid,
@@ -818,7 +802,7 @@ pub async fn update_vault_account(
                         details.as_deref(),
                         subscription_ends_at.as_deref(),
                     )
-                    .map_err(|e| format!("Error actualizando cuenta: {e}"))?;
+                    .map_err(|e| e.to_string())?;
                 save_vault_state(&app, vault.state())?;
                 sync_identity_map(&app, vault)?;
             }
@@ -932,10 +916,7 @@ pub async fn delete_vault_account(
         let mut guard = vault_state.vault.lock().unwrap();
         match &mut *guard {
             Some(vault) if vault.is_unlocked() => {
-                let before = vault.state().accounts.len();
-                vault.state_mut().accounts.retain(|a| a.id != uid);
-                vault.state_mut().updated_at = chrono::Utc::now();
-                let removed = vault.state().accounts.len() < before;
+                let removed = vault.delete_account(uid).map_err(|e| e.to_string())?;
                 if removed {
                     save_vault_state(&app, vault.state())?;
                     sync_identity_map(&app, vault)?;
@@ -1178,16 +1159,15 @@ pub async fn add_agy_account_oauth(
         match &mut *guard {
             Some(vault) if vault.is_unlocked() => {
                 let already_exists = vault
-                    .state()
-                    .accounts
-                    .iter()
-                    .any(|a| a.provider == "agy" && a.alias == alias_final);
+                    .find_by_provider_email("agy", &new_email)
+                    .map_err(|e| e.to_string())?
+                    .is_some();
                 if already_exists {
                     Ok(AddAccountResult {
                         success: false,
                         id: None,
                         error: Some(format!(
-                            "Ya existe una cuenta de Antigravity con el alias '{alias_final}'. Usa otro alias."
+                            "Ya existe una cuenta de Antigravity con el correo '{new_email}'."
                         )),
                     })
                 } else {
@@ -1298,21 +1278,19 @@ pub async fn import_current_codex_credential(
         let mut guard = vault_state.vault.lock().unwrap();
         match &mut *guard {
             Some(vault) if vault.is_unlocked() => {
-                // Verificar que no exista ya un alias igual para Codex
+                // Verificar que no exista ya el mismo (proveedor, correo) para Codex
                 let already_exists = vault
-                    .state()
-                    .accounts
-                    .iter()
-                    .any(|a| a.provider == "codex" && a.alias == alias_final);
+                    .find_by_provider_email("codex", &email)
+                    .map_err(|e| e.to_string())?
+                    .is_some();
 
                 if already_exists {
                     Ok(AddAccountResult {
                         success: false,
                         id: None,
                         error: Some(format!(
-                            "Ya existe una cuenta de Codex con el alias '{}' en la bóveda. \
-                             Usa otro alias o elimina la existente.",
-                            alias_final
+                            "Ya existe una cuenta de Codex con el correo '{}' en la bóveda.",
+                            email
                         )),
                     })
                 } else {

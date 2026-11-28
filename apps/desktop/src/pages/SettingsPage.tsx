@@ -517,13 +517,11 @@ function LastBackupStatus() {
 }
 
 /**
- * Estado de sincronización automática de la bóveda.
- * Muestra el intervalo activo, última sync, y botones de emergencia colapsables.
+ * Estado de sincronización automática de la bóveda + botón único de sincronización inteligente.
  */
 function VaultSyncButtons() {
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [showManual, setShowManual] = useState(false);
   const [lastSync, setLastSync] = useState<string | null>(() =>
     localStorage.getItem("akv_last_vault_sync")
   );
@@ -536,16 +534,22 @@ function VaultSyncButtons() {
     } catch { return 15; }
   })();
 
-  async function doSync(direction: "upload" | "download") {
+  async function doSync() {
     setSyncing(true);
     setSyncMsg(null);
     try {
-      const cmd = direction === "upload" ? "upload_vault_sync" : "download_vault_sync";
-      const result = await invoke<{ success: boolean; direction: string; error: string | null }>(cmd);
+      const result = await invoke<{ success: boolean; direction: string; error: string | null }>(
+        "sync_vault_now"
+      );
       if (result.success) {
-        const label = result.direction === "none"
-          ? "Sin cambios en el servidor"
-          : `${result.direction === "upload" ? "⬆️ Subida" : "⬇️ Descarga"} completada`;
+        const label =
+          result.direction === "none"
+            ? "Ya está al día (sin diferencias)"
+            : result.direction === "merged"
+              ? "Bóveda fusionada (local + VPS)"
+              : result.direction === "upload"
+                ? "Cambios locales subidos al VPS"
+                : "Cambios del VPS aplicados localmente";
         const now = new Date().toLocaleString("es-MX");
         setSyncMsg(`✅ ${label}`);
         setLastSync(now);
@@ -562,8 +566,7 @@ function VaultSyncButtons() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
-      {/* Estado activo */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <span style={{
           display: "inline-block", width: 8, height: 8, borderRadius: "50%",
           background: "var(--color-success)", flexShrink: 0,
@@ -572,47 +575,26 @@ function VaultSyncButtons() {
           Auto-sync activo · cada {intervalMinutes} min
           {lastSync ? ` · Última: ${lastSync}` : ""}
         </span>
+        <button
+          style={{
+            padding: "5px 12px",
+            fontSize: 12,
+            border: "1px solid var(--color-border)",
+            borderRadius: "var(--radius-md)",
+            cursor: syncing ? "wait" : "pointer",
+            background: "var(--color-bg-secondary)",
+            color: "var(--color-text)",
+          }}
+          onClick={doSync}
+          disabled={syncing}
+        >
+          {syncing ? "⏳ Sincronizando…" : "🔄 Sincronizar ahora"}
+        </button>
       </div>
-
-      {/* Botones de emergencia (colapsables) */}
-      <button
-        onClick={() => setShowManual(v => !v)}
-        style={{
-          fontSize: 11, padding: "3px 8px",
-          border: "1px solid var(--color-border)", borderRadius: "var(--radius-sm)",
-          background: "transparent", color: "var(--color-text-secondary)", cursor: "pointer",
-        }}
-      >
-        {showManual ? "▲ Ocultar sync manual" : "▼ Sync manual (emergencia)"}
-      </button>
-
-      {showManual && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingLeft: 4 }}>
-          <span style={{ fontSize: 11, color: "var(--color-text-disabled)", fontStyle: "italic" }}>
-            Solo para forzar una operación puntual.
-          </span>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button
-              style={{ padding: "5px 10px", fontSize: 12, border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", cursor: "pointer", background: "var(--color-bg-secondary)", color: "var(--color-text)" }}
-              onClick={() => doSync("upload")}
-              disabled={syncing}
-            >
-              {syncing ? "⏳" : "⬆️"} Subir bóveda
-            </button>
-            <button
-              style={{ padding: "5px 10px", fontSize: 12, border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", cursor: "pointer", background: "var(--color-bg-secondary)", color: "var(--color-text)" }}
-              onClick={() => doSync("download")}
-              disabled={syncing}
-            >
-              {syncing ? "⏳" : "⬇️"} Descargar bóveda
-            </button>
-          </div>
-          {syncMsg && (
-            <span style={{ fontSize: 12, color: syncMsg.startsWith("✅") ? "var(--color-success)" : "var(--color-danger)" }}>
-              {syncMsg}
-            </span>
-          )}
-        </div>
+      {syncMsg && (
+        <span style={{ fontSize: 12, color: syncMsg.startsWith("✅") ? "var(--color-success)" : "var(--color-danger)" }}>
+          {syncMsg}
+        </span>
       )}
     </div>
   );
