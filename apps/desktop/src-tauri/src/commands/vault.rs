@@ -1204,6 +1204,16 @@ pub async fn add_agy_account_oauth(
     // 6. Sincronizar con el VPS (best-effort)
     if res.success {
         let _ = crate::commands::security::sync_vault_to_vps(&app).await;
+
+        // 7. Lectura de saldo de la cuenta recién agregada.
+        //    Esperamos 20 s para que el backend reconozca la nueva sesión OAuth
+        //    antes de ejecutar el poll (mismo delay que el flujo de inicio de sesión).
+        tracing::info!("⏳ Esperando 20 s para que la nueva sesión OAuth sea reconocida por el backend...");
+        tokio::time::sleep(tokio::time::Duration::from_secs(20)).await;
+        tracing::info!("⚡ Ejecutando poll de saldo para la cuenta recién agregada...");
+        if let Err(e) = crate::commands::poller::run_poller_once(&app).await {
+            tracing::warn!("⚠️ Poll post-agregar cuenta falló (no es crítico): {e}");
+        }
     }
 
     Ok(res)
@@ -1327,6 +1337,15 @@ pub async fn import_current_codex_credential(
     // Sincronizar con el VPS (best-effort)
     if res.success {
         let _ = crate::commands::security::sync_vault_to_vps(&app).await;
+
+        // Lectura de saldo de la cuenta Codex recién agregada.
+        // Esperamos 15 s para que el backend reconozca la nueva sesión de Codex.
+        tracing::info!("⏳ Esperando 15 s para que la nueva sesión Codex sea reconocida...");
+        tokio::time::sleep(tokio::time::Duration::from_secs(15)).await;
+        tracing::info!("⚡ Ejecutando poll de saldo para la cuenta Codex recién agregada...");
+        if let Err(e) = crate::commands::poller::run_poller_once(&app).await {
+            tracing::warn!("⚠️ Poll post-agregar cuenta Codex falló (no es crítico): {e}");
+        }
     }
 
     Ok(res)

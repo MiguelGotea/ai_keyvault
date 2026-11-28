@@ -18,6 +18,7 @@ import codexDark from "../assets/codex-dark.png";
 import type { PoolSummary, AccountInfo, PollerStatus, SwitchResult } from "../types/api";
 
 type ProviderTab = "agy" | "codex";
+type ProviderType = "agy" | "codex";
 type SortField = "name" | "email" | "gemini" | "claude" | "quota";
 type SortDir = "asc" | "desc";
 
@@ -87,6 +88,14 @@ export default function DashboardPage() {
   const [detailAccount, setDetailAccount] = useState<AccountInfo | null>(null);
   const noAgentOnPc = isNoAgentOnPc();
 
+  // ── Estado del modal Agregar cuenta ──────────────────────────────────────────
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [addProvider, setAddProvider] = useState<ProviderType>("agy");
+  const [addAlias, setAddAlias] = useState("");
+  const [addImporting, setAddImporting] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [addMsg, setAddMsg] = useState<string | null>(null);
+
   // 1. Cuentas de la bóveda (fuente de verdad)
   const vaultAccounts = useCommand<AccountInfo[]>("list_vault_accounts", {});
 
@@ -143,6 +152,51 @@ export default function DashboardPage() {
 
   const vaultList = vaultAccounts.data ?? [];
   const quotaPools = quota.data ?? [];
+
+  // ── Handlers del modal Agregar cuenta ────────────────────────────────────────
+  const openAddModal = useCallback(() => {
+    setShowAddModal(true);
+    setAddAlias("");
+    setAddError(null);
+  }, []);
+
+  const handleAddImport = useCallback(async () => {
+    if (!addAlias.trim()) {
+      setAddError("Escribe un alias para identificar esta cuenta (ej: trabajo, personal).");
+      return;
+    }
+    setAddImporting(true);
+    setAddError(null);
+    try {
+      let result: { success: boolean; id: string | null; error: string | null };
+      if (addProvider === "agy") {
+        result = await invoke("add_agy_account_oauth", { alias: addAlias.trim() });
+      } else {
+        result = await invoke("import_current_codex_credential", { alias: addAlias.trim() });
+      }
+      if (result.success) {
+        setShowAddModal(false);
+        setAddAlias("");
+        vaultAccounts.refetch();
+        quota.refetch();
+        const pName = addProvider === "agy" ? "Antigravity" : "Codex";
+        setAddMsg(`\u2705 Cuenta ${pName} '${addAlias.trim()}' guardada. Leyendo saldo...`);
+      } else {
+        setAddError(result.error ?? "Error desconocido al importar.");
+      }
+    } catch (e) {
+      setAddError(String(e));
+    } finally {
+      setAddImporting(false);
+    }
+  }, [addAlias, addProvider, vaultAccounts, quota]);
+
+  const handleCancelAddModal = useCallback(async () => {
+    if (addImporting && addProvider === "agy") {
+      try { await invoke("cancel_agy_oauth"); } catch (_) { /* best-effort */ }
+    }
+    setShowAddModal(false);
+  }, [addImporting, addProvider]);
 
   const agyAccounts = vaultList.filter(a => a.provider === "agy");
   const codexAccounts = vaultList.filter(a => a.provider === "codex");
@@ -266,6 +320,9 @@ export default function DashboardPage() {
             disabled={isLoading || quota.loading}
           >
             {isLoading || quota.loading ? "⏳" : "↻"} Actualizar
+          </button>
+          <button style={styles.addBtn} onClick={openAddModal}>
+            + Agregar cuenta
           </button>
         </div>
       </div>
@@ -532,6 +589,114 @@ export default function DashboardPage() {
           switching={switchingAccount === detailAccount.id}
         />
       )}
+
+      {/* Mensaje feedback agregar cuenta */}
+      {addMsg && (
+        <div style={{
+          ...styles.infoBar,
+          color: addMsg.startsWith("✅") ? "var(--color-success)" : "var(--color-danger)",
+        }}>
+          <span style={{ flex: 1 }}>{addMsg}</span>
+          <button style={styles.closeMsgBtn} onClick={() => setAddMsg(null)}>✕</button>
+        </div>
+      )}
+
+      {/* Modal: Agregar cuenta */}
+      {showAddModal && (
+        <div
+          style={styles.overlay}
+          onClick={e => { if (e.target === e.currentTarget) setShowAddModal(false); }}
+        >
+          <div style={styles.modal}>
+            <div style={styles.modalHeader}>
+              <h3 style={styles.modalTitle}>Agregar cuenta a la bóveda</h3>
+              <button style={styles.closeBtn} onClick={handleCancelAddModal}>✕</button>
+            </div>
+
+            <div style={styles.modalBody}>
+              {/* Selector de proveedor */}
+              <div style={styles.formRow}>
+                <label style={styles.label}>Proveedor</label>
+                <div style={styles.providerTabs}>
+                  <button
+                    style={{
+                      ...styles.providerTab,
+                      ...(addProvider === "agy" ? styles.providerTabActive : {}),
+                    }}
+                    onClick={() => setAddProvider("agy")}
+                  >
+                    <img src={agyIcon} alt="Antigravity" style={styles.tabIcon} />
+                    <span>Antigravity (agy)</span>
+                  </button>
+                  <button
+                    style={{
+                      ...styles.providerTab,
+                      ...(addProvider === "codex" ? styles.providerTabActive : {}),
+                    }}
+                    onClick={() => setAddProvider("codex")}
+                  >
+                    <img src={codexIcon} alt="Codex" style={styles.tabIcon} />
+                    <span>Codex</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Instrucciones */}
+              <div style={styles.infoBox}>
+                <span style={{ fontSize: 11, color: "var(--color-text-secondary)", lineHeight: 1.6 }}>
+                  {addProvider === "agy" ? (
+                    <>
+                      <strong>Login guiado (OAuth):</strong> al confirmar, la app abrirá <code>agy</code> para que
+                      inicies sesión en el navegador con la cuenta que quieres guardar (espera hasta 120 s).
+                      <br />
+                      Al terminar, captura automáticamente el token de <code>gemini:antigravity</code> y lo cifra en tu bóveda.
+                    </>
+                  ) : (
+                    <>
+                      <strong>Requisito:</strong> tener Codex instalado y logueado en esta PC
+                      con la cuenta que quieres guardar.
+                      <br />
+                      La app captura el token de <code>~/.codex/auth.json</code>.
+                    </>
+                  )}
+                </span>
+              </div>
+
+              {/* Alias */}
+              <div style={styles.formRow}>
+                <label style={styles.label}>Alias para identificar esta cuenta</label>
+                <input
+                  style={styles.input}
+                  type="text"
+                  placeholder='Ej: "trabajo", "personal", "miguel35"'
+                  value={addAlias}
+                  onChange={e => setAddAlias(e.target.value)}
+                  onKeyDown={e => e.key === "Enter" && handleAddImport()}
+                  autoFocus
+                />
+                <span style={styles.fieldHint}>
+                  El alias es solo para identificarla. Puede ser cualquier nombre corto.
+                </span>
+              </div>
+
+              {addError && <div style={styles.errorBox}>{addError}</div>}
+            </div>
+
+            <div style={styles.modalFooter}>
+              <button style={styles.cancelBtn} onClick={handleCancelAddModal}>Cancelar</button>
+              <button style={styles.saveBtn} onClick={handleAddImport} disabled={addImporting}>
+                {addImporting
+                  ? addProvider === "agy"
+                    ? "⏳ Esperando login en navegador…"
+                    : "Importando…"
+                  : addProvider === "agy"
+                  ? "🌐 Iniciar login OAuth"
+                  : "✅ Importar y guardar"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -616,4 +781,23 @@ const styles: Record<string, React.CSSProperties> = {
   rowActions: { display: "inline-flex", gap: 6, justifyContent: "flex-end" },
   detailBtn: { padding: "5px 10px", border: "1px solid var(--color-btn-border)", borderRadius: "var(--radius-md)", background: "var(--color-btn-bg)", color: "var(--color-btn-text)", fontSize: 12, cursor: "pointer" },
   switchBtn: { padding: "6px 14px", border: "1px solid var(--color-primary)", borderRadius: "var(--radius-md)", background: "var(--color-primary)", color: "var(--color-on-primary)", fontSize: 12, cursor: "pointer", fontWeight: 600 },
+  // ── Modal Agregar cuenta ──────────────────────────────────────────────────────
+  addBtn: { padding: "7px 14px", border: "1px solid var(--color-primary)", borderRadius: "var(--radius-md)", background: "var(--color-primary)", color: "var(--color-on-primary)", fontSize: 13, cursor: "pointer", fontWeight: 600, whiteSpace: "nowrap" as const },
+  overlay: { position: "fixed" as const, inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 },
+  modal: { background: "var(--color-bg)", border: "1px solid var(--color-border)", borderRadius: "var(--radius-lg)", padding: 24, width: "min(480px, 90vw)", display: "flex", flexDirection: "column" as const, gap: 16, maxHeight: "90vh", overflowY: "auto" as const },
+  modalHeader: { display: "flex", justifyContent: "space-between", alignItems: "center" },
+  modalTitle: { fontSize: 16, fontWeight: 700, color: "var(--color-text)", margin: 0 },
+  modalBody: { display: "flex", flexDirection: "column" as const, gap: 12 },
+  closeBtn: { background: "none", border: "none", fontSize: 16, cursor: "pointer", color: "var(--color-text-secondary)", padding: "2px 6px" },
+  formRow: { display: "flex", flexDirection: "column" as const, gap: 4 },
+  label: { fontSize: 12, fontWeight: 600, color: "var(--color-text-secondary)" },
+  fieldHint: { fontSize: 10, color: "var(--color-text-disabled)", lineHeight: 1.4 },
+  input: { padding: "9px 12px", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", fontSize: 14, background: "var(--color-bg-secondary)", color: "var(--color-text)", outline: "none", fontFamily: "inherit" },
+  infoBox: { padding: "10px 12px", background: "var(--color-bg-secondary)", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)" },
+  providerTabs: { display: "flex", gap: 8 },
+  providerTab: { flex: 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "8px 12px", border: "1px solid var(--color-btn-border)", borderRadius: "var(--radius-md)", background: "var(--color-btn-bg)", color: "var(--color-btn-text)", fontSize: 13, cursor: "pointer", fontWeight: 500, textAlign: "center" as const },
+  providerTabActive: { borderColor: "var(--color-primary)", background: "var(--color-primary)", color: "var(--color-on-primary)", fontWeight: 700 },
+  modalFooter: { display: "flex", gap: 10, justifyContent: "flex-end" },
+  cancelBtn: { padding: "8px 16px", border: "1px solid var(--color-btn-border)", borderRadius: "var(--radius-md)", background: "var(--color-btn-bg)", color: "var(--color-btn-text)", fontSize: 13, cursor: "pointer" },
+  saveBtn: { padding: "8px 18px", border: "1px solid var(--color-primary)", borderRadius: "var(--radius-md)", background: "var(--color-primary)", color: "var(--color-on-primary)", fontSize: 13, cursor: "pointer", fontWeight: 600 },
 };
