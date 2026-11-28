@@ -622,7 +622,7 @@ impl Vault {
         if outcome.local_changed {
             merged_accounts.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
             let mut merged_tombstones: Vec<VaultTombstone> = tomb_map.into_values().collect();
-            merged_tombstones.sort_by(|a, b| a.deleted_at.cmp(&b.deleted_at));
+            merged_tombstones.sort_by_key(|a| a.deleted_at);
             self.state.accounts = merged_accounts;
             self.state.tombstones = merged_tombstones;
             self.state.updated_at = Utc::now().max(self.state.updated_at).max(remote.updated_at);
