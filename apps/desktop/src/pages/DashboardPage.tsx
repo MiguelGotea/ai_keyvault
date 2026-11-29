@@ -39,6 +39,8 @@ function formatDateOnly(isoDate: string | null | undefined): string {
   if (!isoDate) return "—";
   const d = new Date(isoDate);
   if (Number.isNaN(d.getTime())) return "—";
+  // Epoch (1970-01-01): agy lo emite para pools sin historial de uso → mostrar "Sin fecha"
+  if (d.getFullYear() <= 1970) return "Sin fecha";
   return d.toLocaleDateString("es-MX", {
     day: "2-digit",
     month: "short",
@@ -286,6 +288,23 @@ export default function DashboardPage() {
       if (result.success) {
         setSwitchMsg(`✅ Cambiado a '${account.alias}'. ${result.restart_notice ?? ""}`);
         setCanUndoSwitch(Boolean(result.can_undo));
+
+        // Leer cuota de la nueva cuenta activa (agy --print /usage) y subirla al VPS.
+        // Esto actualiza la pantalla de inicio sin esperar el próximo ciclo del poller.
+        // Solo aplica para agy (codex lo lee el poller automáticamente).
+        if (account.provider === "agy") {
+          try {
+            await invoke("read_quota_current_account", {
+              accountId: account.id,
+              provider: account.provider,
+              deviceId: "desktop-dev",
+            });
+          } catch (_) {
+            // best-effort: si falla, el poller lo actualizará en el siguiente ciclo
+          }
+        }
+
+        // Ahora sí refrescar desde el VPS (ya tiene la lectura fresca)
         quota.refetch();
       } else {
         setSwitchMsg(`❌ ${result.error ?? "Error desconocido al cambiar de cuenta."}`);

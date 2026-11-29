@@ -164,9 +164,16 @@ async fn execute_real_ping_windows(
     write_cred_to_credman(&email, &token_json)?;
     info!("🏓 Ping: credencial de '{}' cargada en Credential Manager.", email);
 
-    // ── Paso 5: Ejecutar agy -p "k"  (modo print, sin ventana visible) ──────
+    // ── Paso 5: Cambiar modelo al adecuado para el pool antes del ping ───────
+    // agy usa el último modelo configurado. Para que el ping consuma del pool
+    // correcto hay que asegurarse de que el modelo activo pertenezca al pool:
+    //   gemini-weekly  → modelo Gemini (Gemini 4 Hydrogen, Gemini 3.8 Flash…)
+    //   claude-gpt-weekly → modelo Claude (Claude Sonnet…) o GPT
+    // Esto es best-effort: si falla, el ping continúa con el modelo actual.
+    switch_model_for_pool(&pool);
+
+    // ── Paso 5b: Ejecutar agy -p "k" (modo print, sin ventana visible) ──────
     // NOTA: `agy -p "prompt"` es el modo no-interactivo correcto.
-    // `/chat` es un slash-command solo para modo interactivo, no para -p.
     let message = "k";
     let ping_result = run_agy_chat(message);
 
@@ -359,6 +366,15 @@ fn parse_quota_to_payloads(
                 } else {
                     t.to_string()
                 }
+            })
+            // Filtrar epoch (1970-01-01): agy lo emite para pools sin historial de uso.
+            // Lo tratamos como "sin fecha" → null para no confundir al usuario.
+            .and_then(|ts| {
+                if ts.starts_with("1970") {
+                    None
+                } else {
+                    Some(ts)
+                }
             });
 
         const ESTIMATED_LIMIT: i64 = 1_000_000;
@@ -451,6 +467,103 @@ fn delete_cred_from_credman() {
     }
 }
 
+/// Cambia el modelo activo de agy al adecuado para el pool antes del ping.
+///
+/// agy -p "k" usa el modelo que esté configurado en ese momento.
+/// Para que el ping consuma del pool correcto hay que asegurarse que el modelo
+/// activo pertenezca al pool objetivo:
+///  - gemini-weekly  → modelo Gemini  (Gemini 3.8 Flash, Gemini 4 Hydrogen…)
+///  - claude-gpt-*   → modelo Claude  (Claude Sonnet…) o GPT
+///
+/// Estrategia:
+/// 1. Intentar listar modelos con `agy --print /models` para obtener nombres reales.
+/// 2. Elegir el primero que coincida con el prefijo del pool.
+/// 3. Cambiar modelo con `agy -p "/model <nombre>"`.
+/// 4. Si algo falla → warn + continúa con el modelo actual (best-effort).
+fn switch_model_for_pool(pool: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let is_gemini = pool.starts_with("gemini");
+        let is_claude = pool.starts_with("claude") || pool.starts_with("3p");
+
+        if !is_gemini && !is_claude {
+            return; // codex u otro proveedor: no aplica
+        }
+
+        // Fallbacks si no se puede listar dinámicamente
+        let fallback = if is_gemini {
+            "Gemini 3.8 Flash"
+        } else {
+            "Claude Sonnet"
+        };
+
+        // Paso 1: Listar modelos disponibles (`agy --print /models`)
+        let model_name = match std::process::Command::new("agy")
+            .args(["--print", "/models"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                // Buscar primera línea que empiece con el prefijo esperado
+                let found = text.lines()
+                    .map(|l| l.trim())
+                    .find(|l| {
+                        let lower = l.to_lowercase();
+                        if is_gemini {
+                            lower.starts_with("gemini")
+                        } else {
+                            lower.starts_with("claude") || lower.starts_with("gpt")
+                        }
+                    })
+                    .map(|l| {
+                        // Quitar prefijos de menú interactivo como "> " o "* "
+                        l.trim_start_matches("> ")
+                         .trim_start_matches("* ")
+                         .trim()
+                         .to_string()
+                    });
+                found.unwrap_or_else(|| {
+                    warn!("⚠️ No se encontró modelo para pool '{}' en /models, usando fallback", pool);
+                    fallback.to_string()
+                })
+            }
+            _ => {
+                warn!("⚠️ No se pudo listar modelos para pool '{}', usando fallback", pool);
+                fallback.to_string()
+            }
+        };
+
+        info!("🔄 Cambiando modelo a '{}' para pool '{}'", model_name, pool);
+
+        // Paso 2: Cambiar modelo con `agy -p "/model <nombre>"`
+        let switch_cmd = format!("/model {}", model_name);
+        match std::process::Command::new("agy")
+            .args(["-p", &switch_cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                info!("✅ Modelo cambiado a '{}' para ping de pool '{}'", model_name, pool);
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                warn!("⚠️ Cambio de modelo para '{}' devolvió error: {}", pool, err.trim());
+            }
+            Err(e) => {
+                warn!("⚠️ No se pudo ejecutar cambio de modelo para '{}': {}", pool, e);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pool;
+    }
+}
+
 /// Ejecuta `agy -p <message>` sin ventana visible (modo print no-interactivo).
 fn run_agy_chat(message: &str) -> std::io::Result<std::process::Output> {
     #[cfg(target_os = "windows")]
@@ -468,4 +581,45 @@ fn run_agy_chat(message: &str) -> std::io::Result<std::process::Output> {
             .args(["-p", message])
             .output()
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Comando: leer cuota de la cuenta actualmente activa en el Credential Manager
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Lee la cuota de la cuenta ACTUALMENTE activa en el Credential Manager
+/// (la que agy usa ahora mismo) y la sube al VPS.
+///
+/// Se invoca desde el frontend después de hacer un switch de cuenta, para que
+/// la pantalla de inicio refleje de inmediato la cuota real de la nueva cuenta
+/// sin esperar el siguiente ciclo del poller (10 minutos).
+///
+/// # Parámetros
+/// - `account_id`: UUID de la cuenta en la bóveda (para etiquetar la lectura en el VPS)
+/// - `provider`: "agy" u otro
+/// - `device_id`: identificador de esta instalación
+#[command]
+pub async fn read_quota_current_account(
+    account_id: String,
+    provider: String,
+    device_id: String,
+) -> Result<usize, String> {
+    if provider != "agy" {
+        // Codex/otros: el poller ya los maneja
+        return Ok(0);
+    }
+
+    let readings = read_quota_post_ping(&account_id, &provider, &device_id);
+    let count = readings.len();
+
+    for payload in readings {
+        let _ = http_client()
+            .post(&format!("{SERVER_URL}/api/quota/readings"))
+            .json(&payload)
+            .send()
+            .await;
+    }
+
+    info!("📊 read_quota_current_account: {} lecturas subidas para {}", count, account_id);
+    Ok(count)
 }

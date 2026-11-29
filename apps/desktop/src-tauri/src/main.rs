@@ -107,6 +107,7 @@ fn main() {
             commands::api::get_pings,
             commands::api::post_ping,
             commands::ping_cmd::execute_real_ping,
+            commands::ping_cmd::read_quota_current_account,
             // Dispositivos (VPS)
             commands::api::register_device,
             commands::api::get_devices,

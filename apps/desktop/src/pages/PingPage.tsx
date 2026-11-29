@@ -3,11 +3,13 @@
  * Solo muestra cuentas que están en la bóveda.
  *
  * Flujo post-ping:
- * 1. Se oculta inmediatamente el item de la lista (optimistic update).
- * 2. Se muestra una "card de espera" con spinner para esa cuenta.
- * 3. Se hace polling automático al servidor cada POLL_INTERVAL_MS
+ * 1. Se muestra un modal bloqueante de pantalla completa con spinner.
+ *    El modal impide cambiar de pestaña (evitando que el proceso se interrumpa).
+ * 2. Al terminar el invoke(), se oculta el modal y el item de la lista.
+ * 3. Se muestra una "card de espera" con spinner para esa cuenta.
+ * 4. Se hace polling automático al servidor cada POLL_INTERVAL_MS
  *    hasta POLL_MAX_ATTEMPTS veces.
- * 4. Si en algún intento la cuenta ya no aparece en needs → la card desaparece.
+ * 5. Si en algún intento la cuenta ya no aparece en needs → la card desaparece.
  *    Si se agota el tiempo → la card también desaparece (el poller tardó más).
  */
 import { invoke } from "@tauri-apps/api/core";
@@ -32,6 +34,9 @@ interface PendingRefresh {
 
 export default function PingPage() {
   const [pinging, setPinging] = useState<string | null>(null);
+  const [pingingItem, setPingingItem] = useState<PingNeedItem | null>(null); // para el modal
+  const [cancelled, setCancelled] = useState(false);
+  const cancelRef = useRef(false); // ref para leer en el async handler
   const [results, setResults] = useState<Record<string, string>>({});
   // Items ya pingeados — ocultos de la lista principal
   const [pingedKeys, setPingedKeys] = useState<Set<string>>(new Set());
@@ -99,7 +104,11 @@ export default function PingPage() {
   // ── Acción ping ─────────────────────────────────────────────────────────────
   async function doPing(item: PingNeedItem) {
     const key = `${item.provider}:${item.account_id}:${item.pool}`;
+    // Mostrar modal bloqueante — impide cambiar de pestaña durante el proceso
     setPinging(key);
+    setPingingItem(item);
+    cancelRef.current = false;
+    setCancelled(false);
     try {
       type RealPingResult = {
         success: boolean;
@@ -117,6 +126,12 @@ export default function PingPage() {
         deviceId: "desktop-dev",
         force: false,
       });
+
+      // Si el usuario canceló (aunque el ping ya terminó), solo mostrar aviso
+      if (cancelRef.current) {
+        setResults(r => ({ ...r, [key]: "⚠️ Proceso completado (cancelación solicitada tardíamente — resultado ignorado)." }));
+        return;
+      }
 
       if (result.aborted_by_active_processes) {
         setResults(r => ({
@@ -149,10 +164,22 @@ export default function PingPage() {
         }));
       }
     } catch (e) {
-      setResults(r => ({ ...r, [key]: `❌ ${String(e)}` }));
+      if (!cancelRef.current) {
+        setResults(r => ({ ...r, [key]: `❌ ${String(e)}` }));
+      }
     } finally {
+      // Ocultar modal bloqueante siempre
       setPinging(null);
+      setPingingItem(null);
+      cancelRef.current = false;
     }
+  }
+
+  function handleCancelPing() {
+    // No podemos cancelar el proceso Rust ya iniciado, pero podemos marcar
+    // que ignoraremos el resultado y ocultar el modal cuando termine.
+    cancelRef.current = true;
+    setCancelled(true);
   }
 
   const isLoading = needs.loading || vaultAccounts.loading;
@@ -169,6 +196,38 @@ export default function PingPage() {
       <p style={styles.subtitle}>{es.ping.subtitulo}</p>
       <div style={styles.warningBox}>⚠️ {es.ping.advertencia}</div>
 
+      {/* ── Modal bloqueante durante ping ── */}
+      {pinging !== null && (
+        <div style={styles.pingOverlay}>
+          <div style={styles.pingModal}>
+            <div style={{
+              width: 40, height: 40, flexShrink: 0,
+              border: "3px solid var(--color-border)",
+              borderTopColor: "var(--color-primary)",
+              borderRadius: "50%",
+              animation: "spin 0.8s linear infinite",
+            }} />
+            <p style={styles.pingModalTitle}>
+              {cancelled ? "Cancelando… espera que termine el proceso" : "Ejecutando ping…"}
+            </p>
+            <p style={styles.pingModalSub}>
+              {accountById.get(pingingItem?.account_id ?? "")?.alias ?? pingingItem?.account_id ?? ""}
+              {pingingItem ? ` · ${pingingItem.pool}` : ""}
+            </p>
+            <p style={styles.pingModalNote}>
+              {cancelled
+                ? "El ping continúa en segundo plano. No se guardará el resultado."
+                : "No cambies de pestaña mientras se ejecuta el ping.\nEsto puede tardar 10–30 s."}
+            </p>
+            {!cancelled && (
+              <button style={styles.cancelPingBtn} onClick={handleCancelPing}>
+                Cancelar (emergencia)
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {isLoading && <div style={styles.hint}>Verificando cuentas…</div>}
       {needs.error && <div style={styles.error}>{needs.error}</div>}
 
@@ -183,7 +242,7 @@ export default function PingPage() {
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <span style={styles.spinnerWrap}>
-                  <span style={styles.spinner} />
+                  <span style={styles.spinnerSmall} />
                 </span>
                 <span style={{ fontSize: 12, color: "var(--color-text-secondary)" }}>
                   Esperando actualización de cuota… ({elapsed(p.startedAt)})
@@ -226,11 +285,15 @@ export default function PingPage() {
                   <span style={styles.meta}>
                     {item.provider} · {item.pool} · {item.percent_used.toFixed(1)}% usado
                   </span>
-                  {item.reset_time && (
-                    <span style={styles.meta}>
-                      Reinicia: {new Date(item.reset_time).toLocaleString("es-MX")}
-                    </span>
-                  )}
+                  {item.reset_time && (() => {
+                    const d = new Date(item.reset_time);
+                    if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1970) return null;
+                    return (
+                      <span style={styles.meta}>
+                        Reinicia: {d.toLocaleString("es-MX")}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                   {results[key] && (
@@ -273,7 +336,19 @@ const styles: Record<string, React.CSSProperties> = {
   pingBtn: { padding: "7px 14px", border: "1px solid var(--color-primary)", borderRadius: "var(--radius-md)", background: "var(--color-primary)", color: "var(--color-on-primary)", fontSize: 13, cursor: "pointer", fontWeight: 600 },
   refreshBtn: { padding: "4px 8px", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", background: "transparent", cursor: "pointer", fontSize: 14 },
   spinnerWrap: { display: "inline-flex", alignItems: "center", justifyContent: "center" },
+  // spinner grande — usado en el modal bloqueante
   spinner: {
+    display: "inline-block",
+    width: 40,
+    height: 40,
+    flexShrink: 0,
+    border: "3px solid var(--color-border)",
+    borderTopColor: "var(--color-primary)",
+    borderRadius: "50%",
+    animation: "spin 0.8s linear infinite",
+  },
+  // spinner pequeño inline — usado en las cards de espera post-ping
+  spinnerSmall: {
     display: "inline-block",
     width: 16,
     height: 16,
@@ -281,5 +356,62 @@ const styles: Record<string, React.CSSProperties> = {
     borderTopColor: "var(--color-primary)",
     borderRadius: "50%",
     animation: "spin 0.8s linear infinite",
+  },
+  // ── Modal bloqueante durante el ping ──────────────────────────────────────
+  // Cubre toda la ventana (encima del sidebar y el contenido) para impedir
+  // que el usuario cambie de pestaña mientras el proceso Rust está en curso.
+  pingOverlay: {
+    position: "fixed" as const,
+    inset: 0,
+    background: "rgba(0,0,0,0.6)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 9000,
+    backdropFilter: "blur(4px)",
+  },
+  pingModal: {
+    background: "var(--color-bg)",
+    border: "1px solid var(--color-border)",
+    borderRadius: "var(--radius-lg)",
+    padding: "36px 32px",
+    display: "flex",
+    flexDirection: "column" as const,
+    alignItems: "center",
+    gap: 14,
+    maxWidth: 380,
+    width: "90vw",
+    textAlign: "center" as const,
+    boxShadow: "0 8px 40px rgba(0,0,0,0.25)",
+  },
+  pingModalTitle: {
+    fontSize: 16,
+    fontWeight: 700,
+    color: "var(--color-text)",
+    margin: 0,
+  },
+  pingModalSub: {
+    fontSize: 13,
+    color: "var(--color-text-secondary)",
+    fontFamily: "var(--font-mono)",
+    margin: 0,
+  },
+  pingModalNote: {
+    fontSize: 12,
+    color: "var(--color-text-disabled)",
+    margin: 0,
+    lineHeight: 1.6,
+    whiteSpace: "pre-line" as const,
+  },
+  cancelPingBtn: {
+    marginTop: 6,
+    padding: "5px 14px",
+    border: "1px solid var(--color-border)",
+    borderRadius: "var(--radius-md)",
+    background: "transparent",
+    color: "var(--color-text-disabled)",
+    fontSize: 11,
+    cursor: "pointer",
+    letterSpacing: "0.01em",
   },
 };
