@@ -159,7 +159,9 @@ async fn execute_real_ping_windows(
     write_cred_to_credman(&email, &token_json)?;
     info!("🏓 Ping: credencial de '{}' cargada en Credential Manager.", email);
 
-    // ── Paso 5: Ejecutar agy --print /chat "k" (sin ventana visible) ─────────
+    // ── Paso 5: Ejecutar agy -p "k"  (modo print, sin ventana visible) ──────
+    // NOTA: `agy -p "prompt"` es el modo no-interactivo correcto.
+    // `/chat` es un slash-command solo para modo interactivo, no para -p.
     let message = "k";
     let ping_result = run_agy_chat(message);
 
@@ -293,21 +295,21 @@ fn delete_cred_from_credman() {
     }
 }
 
-/// Ejecuta `agy --print /chat <message>` sin ventana visible.
+/// Ejecuta `agy -p <message>` sin ventana visible (modo print no-interactivo).
 fn run_agy_chat(message: &str) -> std::io::Result<std::process::Output> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::process::Command::new("agy")
-            .args(["--print", "/chat", message])
+            .args(["-p", message])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
     }
     #[cfg(not(target_os = "windows"))]
     {
         std::process::Command::new("agy")
-            .args(["--print", "/chat", message])
+            .args(["-p", message])
             .output()
     }
 }

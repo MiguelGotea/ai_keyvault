@@ -687,16 +687,36 @@ pub async fn get_pings_needs(
 ) -> Result<Json<Vec<serde_json::Value>>> {
     let max_pct: f64 = q.get("max_pct").and_then(|v| v.parse().ok()).unwrap_or(5.0);
 
-    // Última lectura por (account_id, provider, pool) con percent_used < umbral
+    // Última lectura real por (account_id, provider, pool):
+    // 1. Subquery obtiene el MAX(read_at) por grupo → JOIN trae los valores correctos de esa fila.
+    // 2. Filtra lecturas con más de 24 h de antigüedad (datos obsoletos no sirven).
+    // 3. Excluye cuentas que ya recibieron un ping exitoso después del último reset_time.
     let rows = sqlx::query(
         r#"
-        SELECT account_id, provider, pool,
-               percent_used, reset_time, MAX(read_at) AS last_read_at
-        FROM quota_readings
-        WHERE account_id NOT LIKE 'agy-unknown%'
-          AND percent_used < ?
-        GROUP BY account_id, provider, pool
-        ORDER BY account_id, pool
+        SELECT q.account_id, q.provider, q.pool,
+               q.percent_used, q.reset_time,
+               q.read_at AS last_read_at
+        FROM quota_readings q
+        INNER JOIN (
+            SELECT account_id, provider, pool, MAX(read_at) AS max_read_at
+            FROM quota_readings
+            WHERE account_id NOT LIKE 'agy-unknown%'
+            GROUP BY account_id, provider, pool
+        ) latest
+          ON q.account_id = latest.account_id
+         AND q.provider   = latest.provider
+         AND q.pool       = latest.pool
+         AND q.read_at    = latest.max_read_at
+        WHERE q.percent_used < ?
+          AND q.read_at > datetime('now', '-24 hours')
+          AND NOT EXISTS (
+              SELECT 1 FROM ping_log p
+              WHERE p.account_id = q.account_id
+                AND p.provider   = q.provider
+                AND p.success    = 1
+                AND (q.reset_time IS NULL OR p.pinged_at > q.reset_time)
+          )
+        ORDER BY q.account_id, q.pool
         "#,
     )
     .bind(max_pct)
