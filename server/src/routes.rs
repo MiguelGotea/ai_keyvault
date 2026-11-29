@@ -694,18 +694,18 @@ pub async fn get_pings_needs(
 
     // ── Lógica de ping_needs (revisión v3) ───────────────────────────────────
     //
-    // Reglas:
-    // 1. Solo pools WEEKLY o MONTHLY — excluir pools de 5 horas (no necesitan ping manual).
-    // 2. El reset_time debe haber PASADO (la cuota ya se reinició). Si está en el futuro,
-    //    la cuota aún no reinició → no tiene sentido pinguear.
-    //    Excepción: reset_time = NULL o época (1970) → datos sin fecha confiable → incluir.
-    // 3. percent_used < umbral → la cuota está recién reiniciada (baja) = necesita ping.
-    // 4. NOT EXISTS: no hubo ping exitoso para este (account, provider, POOL) después
-    //    del reset_time del ciclo actual. Ahora se filtra POR POOL para no confundir
-    //    gemini-weekly con claude-gpt-weekly.
-    // 5. Sin filtro de antigüedad en read_at: el criterio clave es reset_time, no la
-    //    frescura del dato. Si la cuenta se usó en otra PC y captó un reset_time futuro,
-    //    el filtro 2 la excluye automáticamente.
+    // Reglas (v4):
+    // 1. Solo pools WEEKLY o MONTHLY — excluir pools de 5 horas.
+    // 2. CONDICIÓN DE DISPONIBILIDAD — la cuota debe estar disponible para usar:
+    //    a) percent_used = 0.0 → cuota completamente llena (nueva o recién reiniciada).
+    //       En cuentas nuevas o recién disponibles, agy asigna un reset_time FUTURO
+    //       proyectado antes de que empiece el uso. Esas fechas no significan "aún
+    //       no reinició" — significan "empieza a contar cuando se use". Se incluyen.
+    //    b) reset_time ya pasó (cualquier percent_used < umbral) → ciclo reiniciado.
+    //    c) reset_time IS NULL o epoch 1970 → sin fecha confiable, incluir.
+    //    Combinación: se muestra si el reset ya ocurrió O si la cuota está al 0%.
+    // 3. NOT EXISTS: no hubo ping exitoso para (account, provider, POOL) en el ciclo actual.
+    // 4. Sin filtro de antigüedad en read_at.
     let rows = sqlx::query(
         r#"
         SELECT q.account_id, q.provider, q.pool,
@@ -725,14 +725,13 @@ pub async fn get_pings_needs(
         WHERE q.percent_used < ?
           -- Excluir pools de 5 horas (solo aplica ping para ciclos semanales/mensuales)
           AND q.pool NOT LIKE '%-5h'
-          -- El reset debe haber ocurrido ya:
-          -- NULL = desconocido (incluir por precaución)
-          -- 1970 = dato sin fecha confiable (incluir)
-          -- Fecha futura = cuota aún no reinicia (excluir)
+          -- Condición de disponibilidad (Regla 2):
+          -- Incluir si: cuota al 0% (nueva/llena) O reset ya ocurrió O fecha desconocida
           AND (
-              q.reset_time IS NULL
-              OR q.reset_time < datetime('now')
+              q.percent_used = 0.0
+              OR q.reset_time IS NULL
               OR q.reset_time = '1970-01-01T00:00:00Z'
+              OR q.reset_time < datetime('now')
           )
           -- No mostrar si ya se pinguó exitosamente EN ESTE POOL desde el último reset_time
           AND NOT EXISTS (
