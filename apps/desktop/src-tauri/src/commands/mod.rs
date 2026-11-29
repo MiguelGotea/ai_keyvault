@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod health;
+pub mod ping_cmd;
 pub mod poller;
 pub mod security;
 pub mod switch_cmd;

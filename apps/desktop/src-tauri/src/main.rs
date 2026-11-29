@@ -102,10 +102,11 @@ fn main() {
             // Switch de cuenta (VPS)
             commands::api::get_switch_history,
             commands::api::post_switch,
-            // Pings (VPS)
+            // Pings (VPS + ping real con swap temporal)
             commands::api::get_pings_needs,
             commands::api::get_pings,
             commands::api::post_ping,
+            commands::ping_cmd::execute_real_ping,
             // Dispositivos (VPS)
             commands::api::register_device,
             commands::api::get_devices,

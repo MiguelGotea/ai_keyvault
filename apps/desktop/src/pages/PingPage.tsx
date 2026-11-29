@@ -31,16 +31,38 @@ export default function PingPage() {
     const key = `${item.provider}:${item.account_id}:${item.pool}`;
     setPinging(key);
     try {
-      await invoke("post_ping", {
+      type RealPingResult = {
+        success: boolean;
+        error: string | null;
+        account_id: string;
+        duration_ms: number;
+        message_sent: string;
+        aborted_by_active_processes: boolean;
+        blocking_processes: string[];
+      };
+      const result = await invoke<RealPingResult>("execute_real_ping", {
         accountId: item.account_id,
         provider: item.provider,
         deviceId: "desktop-dev",
-        success: true,
-        error: null,
-        durationMs: null,
-        isManual: true,
+        force: false,
       });
-      setResults(r => ({ ...r, [key]: "✅ Ping enviado" }));
+
+      if (result.aborted_by_active_processes) {
+        setResults(r => ({
+          ...r,
+          [key]: `⚠️ Sesión activa detectada (${result.blocking_processes.join(", ")}). Cierra agy primero.`,
+        }));
+      } else if (result.success) {
+        setResults(r => ({
+          ...r,
+          [key]: `✅ Ping real enviado (${result.duration_ms} ms) — cuota actualizada`,
+        }));
+      } else {
+        setResults(r => ({
+          ...r,
+          [key]: `❌ ${result.error ?? "Error desconocido"}`,
+        }));
+      }
     } catch (e) {
       setResults(r => ({ ...r, [key]: `❌ ${String(e)}` }));
     } finally {
