@@ -50,6 +50,9 @@ pub async fn execute_real_ping(
     vault_state: State<'_, VaultState>,
     account_id: String,
     provider: String,
+    /// Pool para el que se hace el ping (ej: "gemini-weekly", "claude-gpt-weekly").
+    /// Se registra en ping_log para saber qué pool fue pingeado y no repetir innecesariamente.
+    pool: String,
     device_id: String,
     force: bool,
 ) -> Result<RealPingResult, String> {
@@ -134,6 +137,7 @@ pub async fn execute_real_ping(
     execute_real_ping_windows(
         account_id,
         provider,
+        pool,
         device_id,
         email,
         token_json,
@@ -147,6 +151,7 @@ pub async fn execute_real_ping(
 async fn execute_real_ping_windows(
     account_id: String,
     provider: String,
+    pool: String,
     device_id: String,
     email: String,
     token_json: String,
@@ -211,6 +216,7 @@ async fn execute_real_ping_windows(
         .json(&PostPingPayload {
             account_id: account_id.clone(),
             provider: provider.clone(),
+            pool: pool.clone(),
             device_id: device_id.clone(),
             success,
             error: error_msg.clone(),

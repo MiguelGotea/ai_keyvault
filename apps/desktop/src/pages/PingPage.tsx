@@ -113,6 +113,7 @@ export default function PingPage() {
       const result = await invoke<RealPingResult>("execute_real_ping", {
         accountId: item.account_id,
         provider: item.provider,
+        pool: item.pool,
         deviceId: "desktop-dev",
         force: false,
       });

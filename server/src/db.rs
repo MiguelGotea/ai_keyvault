@@ -94,6 +94,7 @@ pub async fn init_db(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
             account_id   TEXT NOT NULL,
             provider     TEXT NOT NULL DEFAULT 'agy',
+            pool         TEXT NOT NULL DEFAULT 'unknown',
             device_id    TEXT NOT NULL,
             success      INTEGER NOT NULL DEFAULT 0,
             error        TEXT,
@@ -106,6 +107,11 @@ pub async fn init_db(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+
+    // 6b. Migración: agregar columna pool a ping_log si no existe (compatible con DBs previas)
+    let _ = sqlx::query("ALTER TABLE ping_log ADD COLUMN pool TEXT NOT NULL DEFAULT 'unknown'")
+        .execute(pool)
+        .await; // Ignorar error si ya existe
 
     // 7. Tabla de historial de switches de cuenta (Fase E)
     sqlx::query(

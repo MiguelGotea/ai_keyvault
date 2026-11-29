@@ -571,6 +571,9 @@ pub async fn get_stats_export(
 pub struct PostPingBody {
     pub account_id: String,
     pub provider: Option<String>,
+    /// Pool al que corresponde el ping (ej: "gemini-weekly", "claude-gpt-weekly").
+    /// Requerido para filtrar correctamente por pool en get_pings_needs.
+    pub pool: Option<String>,
     pub device_id: String,
     pub success: bool,
     pub error: Option<String>,
@@ -601,6 +604,7 @@ pub async fn post_ping(
     Json(body): Json<PostPingBody>,
 ) -> Result<Json<serde_json::Value>> {
     let provider = body.provider.unwrap_or_else(|| "agy".to_string());
+    let pool_name = body.pool.unwrap_or_else(|| "unknown".to_string());
     let duration_ms = body.duration_ms.unwrap_or(0);
     let message_sent = body.message_sent.unwrap_or_else(|| "k".to_string());
     let is_manual = body.is_manual.unwrap_or(true);
@@ -609,13 +613,14 @@ pub async fn post_ping(
     sqlx::query(
         r#"
         INSERT INTO ping_log
-            (account_id, provider, device_id, success, error, duration_ms,
+            (account_id, provider, pool, device_id, success, error, duration_ms,
              message_sent, is_manual, pinged_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&body.account_id)
     .bind(&provider)
+    .bind(&pool_name)
     .bind(&body.device_id)
     .bind(body.success as i64)
     .bind(&body.error)
@@ -687,13 +692,20 @@ pub async fn get_pings_needs(
 ) -> Result<Json<Vec<serde_json::Value>>> {
     let max_pct: f64 = q.get("max_pct").and_then(|v| v.parse().ok()).unwrap_or(5.0);
 
-    // Última lectura real por (account_id, provider, pool):
-    // 1. Subquery obtiene el MAX(read_at) por grupo → JOIN trae los valores correctos de esa fila.
-    // 2. Filtra lecturas con más de 24 h de antigüedad (datos obsoletos no sirven).
-    // 3. Excluye cuentas donde el ping ya fue disparado EN ESTE CICLO, definido como:
-    //    - Hubo un ping exitoso (success=1) más reciente que last_read_at de la lectura actual,
-    //      O bien más reciente que las últimas 24h.
-    //    Esto evita falsos positivos cuando pinged_at < reset_time pero el ping ya fue para hoy.
+    // ── Lógica de ping_needs (revisión v3) ───────────────────────────────────
+    //
+    // Reglas:
+    // 1. Solo pools WEEKLY o MONTHLY — excluir pools de 5 horas (no necesitan ping manual).
+    // 2. El reset_time debe haber PASADO (la cuota ya se reinició). Si está en el futuro,
+    //    la cuota aún no reinició → no tiene sentido pinguear.
+    //    Excepción: reset_time = NULL o época (1970) → datos sin fecha confiable → incluir.
+    // 3. percent_used < umbral → la cuota está recién reiniciada (baja) = necesita ping.
+    // 4. NOT EXISTS: no hubo ping exitoso para este (account, provider, POOL) después
+    //    del reset_time del ciclo actual. Ahora se filtra POR POOL para no confundir
+    //    gemini-weekly con claude-gpt-weekly.
+    // 5. Sin filtro de antigüedad en read_at: el criterio clave es reset_time, no la
+    //    frescura del dato. Si la cuenta se usó en otra PC y captó un reset_time futuro,
+    //    el filtro 2 la excluye automáticamente.
     let rows = sqlx::query(
         r#"
         SELECT q.account_id, q.provider, q.pool,
@@ -711,13 +723,29 @@ pub async fn get_pings_needs(
          AND q.pool       = latest.pool
          AND q.read_at    = latest.max_read_at
         WHERE q.percent_used < ?
-          AND q.read_at > datetime('now', '-24 hours')
+          -- Excluir pools de 5 horas (solo aplica ping para ciclos semanales/mensuales)
+          AND q.pool NOT LIKE '%-5h'
+          -- El reset debe haber ocurrido ya:
+          -- NULL = desconocido (incluir por precaución)
+          -- 1970 = dato sin fecha confiable (incluir)
+          -- Fecha futura = cuota aún no reinicia (excluir)
+          AND (
+              q.reset_time IS NULL
+              OR q.reset_time < datetime('now')
+              OR q.reset_time = '1970-01-01T00:00:00Z'
+          )
+          -- No mostrar si ya se pinguó exitosamente EN ESTE POOL desde el último reset_time
           AND NOT EXISTS (
               SELECT 1 FROM ping_log p
               WHERE p.account_id = q.account_id
                 AND p.provider   = q.provider
+                AND p.pool       = q.pool
                 AND p.success    = 1
-                AND p.pinged_at  > datetime('now', '-24 hours')
+                AND (
+                    q.reset_time IS NULL
+                    OR q.reset_time = '1970-01-01T00:00:00Z'
+                    OR p.pinged_at > q.reset_time
+                )
           )
         ORDER BY q.account_id, q.pool
         "#,
