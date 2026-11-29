@@ -690,7 +690,10 @@ pub async fn get_pings_needs(
     // Última lectura real por (account_id, provider, pool):
     // 1. Subquery obtiene el MAX(read_at) por grupo → JOIN trae los valores correctos de esa fila.
     // 2. Filtra lecturas con más de 24 h de antigüedad (datos obsoletos no sirven).
-    // 3. Excluye cuentas que ya recibieron un ping exitoso después del último reset_time.
+    // 3. Excluye cuentas donde el ping ya fue disparado EN ESTE CICLO, definido como:
+    //    - Hubo un ping exitoso (success=1) más reciente que last_read_at de la lectura actual,
+    //      O bien más reciente que las últimas 24h.
+    //    Esto evita falsos positivos cuando pinged_at < reset_time pero el ping ya fue para hoy.
     let rows = sqlx::query(
         r#"
         SELECT q.account_id, q.provider, q.pool,
@@ -714,7 +717,7 @@ pub async fn get_pings_needs(
               WHERE p.account_id = q.account_id
                 AND p.provider   = q.provider
                 AND p.success    = 1
-                AND (q.reset_time IS NULL OR p.pinged_at > q.reset_time)
+                AND p.pinged_at  > datetime('now', '-24 hours')
           )
         ORDER BY q.account_id, q.pool
         "#,

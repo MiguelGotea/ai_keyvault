@@ -11,6 +11,8 @@ import es from "../i18n/es.json";
 export default function PingPage() {
   const [pinging, setPinging] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, string>>({});
+  // IDs de items ya pingeados exitosamente — se ocultan de la lista (optimistic update)
+  const [pingedKeys, setPingedKeys] = useState<Set<string>>(new Set());
 
   // Cuentas de la bóveda (fuente de verdad)
   const vaultAccounts = useCommand<AccountInfo[]>("list_vault_accounts", {});
@@ -23,8 +25,11 @@ export default function PingPage() {
   );
 
   const filteredNeeds = useMemo(
-    () => (needs.data ?? []).filter(item => accountById.has(item.account_id)),
-    [needs.data, accountById]
+    () =>
+      (needs.data ?? [])
+        .filter(item => accountById.has(item.account_id))
+        .filter(item => !pingedKeys.has(`${item.provider}:${item.account_id}:${item.pool}`)),
+    [needs.data, accountById, pingedKeys]
   );
 
   async function doPing(item: PingNeedItem) {
@@ -53,9 +58,11 @@ export default function PingPage() {
           [key]: `⚠️ Sesión activa detectada (${result.blocking_processes.join(", ")}). Cierra agy primero.`,
         }));
       } else if (result.success) {
+        // Ocultar inmediatamente de la lista (el server se actualizará en el próximo ciclo del poller)
+        setPingedKeys(prev => new Set([...prev, key]));
         setResults(r => ({
           ...r,
-          [key]: `✅ Ping real enviado (${result.duration_ms} ms) — cuota actualizada`,
+          [key]: `✅ Ping real enviado (${result.duration_ms} ms) — la cuota se actualizará en el próximo ciclo del poller`,
         }));
       } else {
         setResults(r => ({
