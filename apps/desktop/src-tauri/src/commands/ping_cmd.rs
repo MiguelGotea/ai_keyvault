@@ -165,6 +165,12 @@ async fn execute_real_ping_windows(
     let message = "k";
     let ping_result = run_agy_chat(message);
 
+    // ── Paso 5b: Leer cuota real mientras la cuenta objetivo está activa ──────
+    // La credencial todavía apunta a la cuenta que acabamos de pinguear.
+    // Lanzamos `agy --print /usage` para obtener todos los pools actualizados
+    // y los subimos al VPS — así la lista de ping se actualiza sin esperar al poller.
+    let quota_readings = read_quota_post_ping(&account_id, &provider, &device_id);
+
     // ── Paso 6: Restaurar credencial original INMEDIATAMENTE ─────────────────
     // Esto ocurre SIEMPRE, independientemente del resultado del ping.
     match backup_json {
@@ -204,8 +210,8 @@ async fn execute_real_ping_windows(
         .post(&format!("{SERVER_URL}/api/pings"))
         .json(&PostPingPayload {
             account_id: account_id.clone(),
-            provider,
-            device_id,
+            provider: provider.clone(),
+            device_id: device_id.clone(),
             success,
             error: error_msg.clone(),
             duration_ms: Some(duration_ms as i64),
@@ -213,6 +219,18 @@ async fn execute_real_ping_windows(
         })
         .send()
         .await;
+
+    // ── Paso 9: Subir lecturas de cuota post-ping al VPS (best-effort) ────────
+    // Si se pudieron leer, las subimos ahora — así la lista de ping se actualiza
+    // con datos reales sin esperar al próximo ciclo del poller regular.
+    for payload in quota_readings {
+        let _ = http_client()
+            .post(&format!("{SERVER_URL}/api/quota/readings"))
+            .json(&payload)
+            .send()
+            .await;
+    }
+    info!("📊 Lecturas de cuota post-ping subidas al VPS.");
 
     Ok(RealPingResult {
         success,
@@ -226,6 +244,138 @@ async fn execute_real_ping_windows(
 }
 
 // ── Helpers Windows ───────────────────────────────────────────────────────────
+
+/// Lee la cuota actual de agy (`agy --print /usage`) mientras la cuenta objetivo
+/// está activa en el Credential Manager, y devuelve los payloads listos para
+/// subir a `/api/quota/readings`. Operación best-effort: si falla, devuelve Vec vacío.
+///
+/// Se llama ANTES de restaurar la credencial original para que `agy /usage`
+/// lea los datos de la cuenta que acabamos de pinguear.
+fn read_quota_post_ping(
+    account_id: &str,
+    provider: &str,
+    device_id: &str,
+) -> Vec<serde_json::Value> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let output = match std::process::Command::new("agy")
+            .args(["--print", "/usage"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(o) if o.status.success() => o,
+            Ok(o) => {
+                warn!(
+                    "⚠️ agy /usage falló ({}): {}",
+                    o.status,
+                    String::from_utf8_lossy(&o.stderr).trim()
+                );
+                return vec![];
+            }
+            Err(e) => {
+                warn!("⚠️ No se pudo ejecutar agy /usage: {e}");
+                return vec![];
+            }
+        };
+
+        let text = String::from_utf8_lossy(&output.stdout);
+        parse_quota_to_payloads(&text, account_id, provider, device_id)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (account_id, provider, device_id);
+        vec![]
+    }
+}
+
+/// Parsea la salida de `agy --print /usage` y devuelve payloads JSON para el VPS.
+/// Formato esperado (una línea por pool):
+/// ```text
+/// Gemini Models          Weekly Limit Remaining     100%  2026-12-01 19:19 CST
+/// Claude and GPT models  Weekly Limit Remaining     49%   2026-12-01 18:57 CST
+/// Claude and GPT models  Five Hour Limit Remaining  49%   2026-11-24 23:57 CST
+/// ```
+fn parse_quota_to_payloads(
+    text: &str,
+    account_id: &str,
+    provider: &str,
+    device_id: &str,
+) -> Vec<serde_json::Value> {
+    let mut payloads = Vec::new();
+    for line in text.lines() {
+        let lower = line.trim().to_lowercase();
+        if lower.is_empty() {
+            continue;
+        }
+
+        // Identificar pool por inicio de línea
+        let (pool_base, window) = if lower.starts_with("gemini") {
+            ("gemini", "weekly")
+        } else if lower.starts_with("claude") && lower.contains("five hour") {
+            ("claude-gpt", "5h")
+        } else if lower.starts_with("claude") {
+            ("claude-gpt", "weekly")
+        } else {
+            continue;
+        };
+
+        let pool = format!("{pool_base}-{window}");
+
+        // Extraer porcentaje: buscar token que termina en '%'
+        let percent_remaining: f64 = line
+            .split_whitespace()
+            .find(|t| t.ends_with('%'))
+            .and_then(|t| t.trim_end_matches('%').parse().ok())
+            .unwrap_or(100.0);
+        let percent_used = 100.0 - percent_remaining;
+
+        // Extraer timestamp: buscar token "YYYY-MM-DD" y los siguientes (HH:MM TZ)
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let reset_time: Option<String> = tokens
+            .iter()
+            .enumerate()
+            .find(|(_, t)| {
+                t.len() >= 10
+                    && t.starts_with("20")
+                    && t.chars().nth(4) == Some('-')
+                    && t.chars().nth(7) == Some('-')
+            })
+            .map(|(i, t)| {
+                if t.contains('T') {
+                    // ISO 8601 completo en un solo token
+                    t.to_string()
+                } else if i + 2 < tokens.len() {
+                    // Formato local: "YYYY-MM-DD HH:MM TZ"
+                    format!("{} {} {}", t, tokens[i + 1], tokens[i + 2])
+                } else {
+                    t.to_string()
+                }
+            });
+
+        const ESTIMATED_LIMIT: i64 = 1_000_000;
+        let tokens_used = ((percent_used / 100.0) * ESTIMATED_LIMIT as f64) as i64;
+
+        payloads.push(serde_json::json!({
+            "account_id":    account_id,
+            "provider":      provider,
+            "pool":          pool,
+            "tokens_used":   tokens_used,
+            "tokens_limit":  ESTIMATED_LIMIT,
+            "percent_used":  percent_used,
+            "reset_time":    reset_time,
+            "source":        device_id,
+        }));
+
+        info!(
+            "📊 Cuota post-ping leída: {} {} → {:.1}% usado",
+            account_id, pool, percent_used
+        );
+    }
+    payloads
+}
 
 /// Escribe el token JSON en `gemini:antigravity` del Credential Manager.
 fn write_cred_to_credman(email: &str, token_json: &str) -> Result<(), String> {

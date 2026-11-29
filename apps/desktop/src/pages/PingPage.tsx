@@ -139,6 +139,8 @@ export default function PingPage() {
             attempt: 0,
           },
         ]);
+        // 3. Refrescar inmediatamente — el ping_cmd ya subió las lecturas de cuota al VPS
+        needs.refetch();
       } else {
         setResults(r => ({
           ...r,
