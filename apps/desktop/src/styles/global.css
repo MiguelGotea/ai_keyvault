@@ -57,3 +57,8 @@ button {
   font-family: var(--font-mono);
   letter-spacing: 0.05em;
 }
+
+/* Animación spinner OAuth */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}

@@ -93,6 +93,7 @@ export default function DashboardPage() {
   const [addProvider, setAddProvider] = useState<ProviderType>("agy");
   const [addAlias, setAddAlias] = useState("");
   const [addImporting, setAddImporting] = useState(false);
+  const [addLoadingQuota, setAddLoadingQuota] = useState(false); // spinner post-OAuth hasta que cuota cargue
   const [addError, setAddError] = useState<string | null>(null);
   const [addMsg, setAddMsg] = useState<string | null>(null);
 
@@ -167,20 +168,24 @@ export default function DashboardPage() {
     }
     setAddImporting(true);
     setAddError(null);
+    const aliasSnap = addAlias.trim();
+    const providerSnap = addProvider;
     try {
       let result: { success: boolean; id: string | null; error: string | null };
-      if (addProvider === "agy") {
-        result = await invoke("add_agy_account_oauth", { alias: addAlias.trim() });
+      if (providerSnap === "agy") {
+        result = await invoke("add_agy_account_oauth", { alias: aliasSnap });
       } else {
-        result = await invoke("import_current_codex_credential", { alias: addAlias.trim() });
+        result = await invoke("import_current_codex_credential", { alias: aliasSnap });
       }
       if (result.success) {
-        setShowAddModal(false);
+        // OAuth completado → mostrar spinner de carga de cuota sin cerrar el modal
+        setAddImporting(false);
+        setAddLoadingQuota(true);
         setAddAlias("");
-        vaultAccounts.refetch();
-        quota.refetch();
-        const pName = addProvider === "agy" ? "Antigravity" : "Codex";
-        setAddMsg(`\u2705 Cuenta ${pName} '${addAlias.trim()}' guardada. Leyendo saldo...`);
+        await Promise.all([vaultAccounts.refetch(), quota.refetch()]);
+        const pName = providerSnap === "agy" ? "Antigravity" : "Codex";
+        setAddMsg(`✅ Cuenta ${pName} '${aliasSnap}' guardada. Saldo cargado.`);
+        setShowAddModal(false);
       } else {
         setAddError(result.error ?? "Error desconocido al importar.");
       }
@@ -188,6 +193,7 @@ export default function DashboardPage() {
       setAddError(String(e));
     } finally {
       setAddImporting(false);
+      setAddLoadingQuota(false);
     }
   }, [addAlias, addProvider, vaultAccounts, quota]);
 
@@ -196,6 +202,9 @@ export default function DashboardPage() {
       try { await invoke("cancel_agy_oauth"); } catch (_) { /* best-effort */ }
     }
     setShowAddModal(false);
+    setAddImporting(false);
+    setAddLoadingQuota(false);
+    setAddError(null);
   }, [addImporting, addProvider]);
 
   const agyAccounts = vaultList.filter(a => a.provider === "agy");
@@ -605,13 +614,40 @@ export default function DashboardPage() {
       {showAddModal && (
         <div
           style={styles.overlay}
-          onClick={e => { if (e.target === e.currentTarget) setShowAddModal(false); }}
+          onClick={e => { if (e.target === e.currentTarget && !addImporting && !addLoadingQuota) setShowAddModal(false); }}
         >
           <div style={styles.modal}>
             <div style={styles.modalHeader}>
               <h3 style={styles.modalTitle}>Agregar cuenta a la bóveda</h3>
               <button style={styles.closeBtn} onClick={handleCancelAddModal}>✕</button>
             </div>
+
+            {/* Spinner overlay dentro del modal cuando está procesando */}
+            {(addImporting || addLoadingQuota) && (
+              <div style={styles.spinnerOverlay}>
+                <div style={styles.spinnerBox}>
+                  <div style={styles.spinner} />
+                  <p style={styles.spinnerText}>
+                    {addImporting
+                      ? addProvider === "agy"
+                        ? "Esperando login en el navegador…"
+                        : "Importando credencial…"
+                      : "Cargando datos de la cuenta…"}
+                  </p>
+                  <p style={styles.spinnerSub}>
+                    {addImporting && addProvider === "agy"
+                      ? "Completa el login OAuth en el navegador. No cierres esta ventana."
+                      : "Leyendo cuota inicial del servidor…"}
+                  </p>
+                  {/* Botón cancelar — solo visible durante OAuth, pequeño y sutil */}
+                  {addImporting && addProvider === "agy" && (
+                    <button style={styles.cancelSubtleBtn} onClick={handleCancelAddModal}>
+                      Cancelar proceso
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div style={styles.modalBody}>
               {/* Selector de proveedor */}
@@ -624,6 +660,7 @@ export default function DashboardPage() {
                       ...(addProvider === "agy" ? styles.providerTabActive : {}),
                     }}
                     onClick={() => setAddProvider("agy")}
+                    disabled={addImporting || addLoadingQuota}
                   >
                     <img src={agyIcon} alt="Antigravity" style={styles.tabIcon} />
                     <span>Antigravity (agy)</span>
@@ -634,6 +671,7 @@ export default function DashboardPage() {
                       ...(addProvider === "codex" ? styles.providerTabActive : {}),
                     }}
                     onClick={() => setAddProvider("codex")}
+                    disabled={addImporting || addLoadingQuota}
                   >
                     <img src={codexIcon} alt="Codex" style={styles.tabIcon} />
                     <span>Codex</span>
@@ -673,6 +711,7 @@ export default function DashboardPage() {
                   onChange={e => setAddAlias(e.target.value)}
                   onKeyDown={e => e.key === "Enter" && handleAddImport()}
                   autoFocus
+                  disabled={addImporting || addLoadingQuota}
                 />
                 <span style={styles.fieldHint}>
                   El alias es solo para identificarla. Puede ser cualquier nombre corto.
@@ -683,12 +722,20 @@ export default function DashboardPage() {
             </div>
 
             <div style={styles.modalFooter}>
-              <button style={styles.cancelBtn} onClick={handleCancelAddModal}>Cancelar</button>
-              <button style={styles.saveBtn} onClick={handleAddImport} disabled={addImporting}>
+              <button
+                style={styles.cancelBtn}
+                onClick={handleCancelAddModal}
+                disabled={addLoadingQuota}
+              >
+                Cancelar
+              </button>
+              <button style={styles.saveBtn} onClick={handleAddImport} disabled={addImporting || addLoadingQuota}>
                 {addImporting
                   ? addProvider === "agy"
-                    ? "⏳ Esperando login en navegador…"
+                    ? "⏳ Esperando login…"
                     : "Importando…"
+                  : addLoadingQuota
+                  ? "⏳ Cargando datos…"
                   : addProvider === "agy"
                   ? "🌐 Iniciar login OAuth"
                   : "✅ Importar y guardar"}
@@ -784,7 +831,7 @@ const styles: Record<string, React.CSSProperties> = {
   // ── Modal Agregar cuenta ──────────────────────────────────────────────────────
   addBtn: { padding: "7px 14px", border: "1px solid var(--color-primary)", borderRadius: "var(--radius-md)", background: "var(--color-primary)", color: "var(--color-on-primary)", fontSize: 13, cursor: "pointer", fontWeight: 600, whiteSpace: "nowrap" as const },
   overlay: { position: "fixed" as const, inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 },
-  modal: { background: "var(--color-bg)", border: "1px solid var(--color-border)", borderRadius: "var(--radius-lg)", padding: 24, width: "min(480px, 90vw)", display: "flex", flexDirection: "column" as const, gap: 16, maxHeight: "90vh", overflowY: "auto" as const },
+  modal: { background: "var(--color-bg)", border: "1px solid var(--color-border)", borderRadius: "var(--radius-lg)", padding: 24, width: "min(480px, 90vw)", display: "flex", flexDirection: "column" as const, gap: 16, maxHeight: "90vh", overflowY: "auto" as const, position: "relative" as const },
   modalHeader: { display: "flex", justifyContent: "space-between", alignItems: "center" },
   modalTitle: { fontSize: 16, fontWeight: 700, color: "var(--color-text)", margin: 0 },
   modalBody: { display: "flex", flexDirection: "column" as const, gap: 12 },
@@ -800,4 +847,11 @@ const styles: Record<string, React.CSSProperties> = {
   modalFooter: { display: "flex", gap: 10, justifyContent: "flex-end" },
   cancelBtn: { padding: "8px 16px", border: "1px solid var(--color-btn-border)", borderRadius: "var(--radius-md)", background: "var(--color-btn-bg)", color: "var(--color-btn-text)", fontSize: 13, cursor: "pointer" },
   saveBtn: { padding: "8px 18px", border: "1px solid var(--color-primary)", borderRadius: "var(--radius-md)", background: "var(--color-primary)", color: "var(--color-on-primary)", fontSize: 13, cursor: "pointer", fontWeight: 600 },
+  // Spinner overlay dentro del modal
+  spinnerOverlay: { position: "absolute" as const, inset: 0, background: "rgba(0,0,0,0.04)", borderRadius: "var(--radius-lg)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 10, backdropFilter: "blur(3px)" },
+  spinnerBox: { display: "flex", flexDirection: "column" as const, alignItems: "center", gap: 14, padding: "32px 24px", textAlign: "center" as const, maxWidth: 320, background: "var(--color-bg)", border: "1px solid var(--color-border)", borderRadius: "var(--radius-lg)", boxShadow: "0 4px 24px rgba(0,0,0,0.12)" },
+  spinner: { width: 36, height: 36, border: "3px solid var(--color-border)", borderTopColor: "var(--color-primary)", borderRadius: "50%", animation: "spin 0.8s linear infinite", flexShrink: 0 },
+  spinnerText: { fontSize: 15, fontWeight: 600, color: "var(--color-text)", margin: 0 },
+  spinnerSub: { fontSize: 12, color: "var(--color-text-secondary)", margin: 0, lineHeight: 1.5 },
+  cancelSubtleBtn: { marginTop: 4, padding: "4px 10px", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", background: "transparent", color: "var(--color-text-disabled)", fontSize: 11, cursor: "pointer", letterSpacing: "0.01em" },
 };

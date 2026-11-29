@@ -33,6 +33,7 @@ export default function AccountsPage() {
   const [selectedProvider, setSelectedProvider] = useState<ProviderType>("agy");
   const [importAlias, setImportAlias] = useState("");
   const [importing, setImporting] = useState(false);
+  const [importLoadingAccounts, setImportLoadingAccounts] = useState(false); // spinner post-OAuth hasta que cuentas carguen
   const [importError, setImportError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
@@ -79,29 +80,34 @@ export default function AccountsPage() {
     }
     setImporting(true);
     setImportError(null);
+    const aliasSnap = importAlias.trim();
+    const providerSnap = selectedProvider;
 
     try {
       let result: { success: boolean; id: string | null; error: string | null };
 
-      if (selectedProvider === "agy") {
+      if (providerSnap === "agy") {
         // Flujo OAuth guiado: limpia credencial, abre agy en consola y captura al completar (hasta 120 s)
         result = await invoke("add_agy_account_oauth", {
-          alias: importAlias.trim(),
+          alias: aliasSnap,
         });
       } else {
         // Lee de ~/.codex/auth.json
         result = await invoke("import_current_codex_credential", {
-          alias: importAlias.trim(),
+          alias: aliasSnap,
         });
       }
 
       if (result.success) {
-        setShowModal(false);
+        // OAuth completado → mantener modal con spinner de carga hasta que las cuentas se recarguen
+        setImporting(false);
+        setImportLoadingAccounts(true);
         setImportAlias("");
-        setActiveTab(selectedProvider);
-        accounts.refetch();
-        const pName = selectedProvider === "agy" ? "Antigravity" : "Codex";
-        setActionMsg(`✅ Cuenta ${pName} '${importAlias.trim()}' guardada en la bóveda.`);
+        await accounts.refetch();
+        setShowModal(false);
+        setActiveTab(providerSnap);
+        const pName = providerSnap === "agy" ? "Antigravity" : "Codex";
+        setActionMsg(`✅ Cuenta ${pName} '${aliasSnap}' guardada en la bóveda.`);
       } else {
         setImportError(result.error ?? "Error desconocido al importar.");
       }
@@ -109,6 +115,7 @@ export default function AccountsPage() {
       setImportError(String(e));
     } finally {
       setImporting(false);
+      setImportLoadingAccounts(false);
     }
   }, [importAlias, selectedProvider, accounts]);
 
@@ -193,6 +200,9 @@ export default function AccountsPage() {
       }
     }
     setShowModal(false);
+    setImporting(false);
+    setImportLoadingAccounts(false);
+    setImportError(null);
   }, [importing, selectedProvider]);
 
   const providerInstructions = {
@@ -456,13 +466,40 @@ export default function AccountsPage() {
       {showModal && (
         <div
           style={styles.overlay}
-          onClick={e => { if (e.target === e.currentTarget) setShowModal(false); }}
+          onClick={e => { if (e.target === e.currentTarget && !importing && !importLoadingAccounts) setShowModal(false); }}
         >
           <div style={styles.modal}>
             <div style={styles.modalHeader}>
               <h3 style={styles.modalTitle}>Agregar cuenta a la bóveda</h3>
               <button style={styles.closeBtn} onClick={handleCancelModal}>✕</button>
             </div>
+
+            {/* Spinner overlay dentro del modal cuando está procesando */}
+            {(importing || importLoadingAccounts) && (
+              <div style={styles.spinnerOverlay}>
+                <div style={styles.spinnerBox}>
+                  <div style={styles.spinner} />
+                  <p style={styles.spinnerText}>
+                    {importing
+                      ? selectedProvider === "agy"
+                        ? "Esperando login en el navegador…"
+                        : "Importando credencial…"
+                      : "Cargando datos de la cuenta…"}
+                  </p>
+                  <p style={styles.spinnerSub}>
+                    {importing && selectedProvider === "agy"
+                      ? "Completa el login OAuth en el navegador. No cierres esta ventana."
+                      : "Leyendo cuentas actualizadas…"}
+                  </p>
+                  {/* Botón cancelar — solo visible durante OAuth, pequeño y sutil */}
+                  {importing && selectedProvider === "agy" && (
+                    <button style={styles.cancelSubtleBtn} onClick={handleCancelModal}>
+                      Cancelar proceso
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div style={styles.modalBody}>
               {/* Selector de proveedor */}
@@ -475,6 +512,7 @@ export default function AccountsPage() {
                       ...(selectedProvider === "agy" ? styles.providerTabActive : {}),
                     }}
                     onClick={() => setSelectedProvider("agy")}
+                    disabled={importing || importLoadingAccounts}
                   >
                     <img src={agyIcon} alt="Antigravity" style={styles.tabIcon} />
                     <span>Antigravity (agy)</span>
@@ -485,6 +523,7 @@ export default function AccountsPage() {
                       ...(selectedProvider === "codex" ? styles.providerTabActive : {}),
                     }}
                     onClick={() => setSelectedProvider("codex")}
+                    disabled={importing || importLoadingAccounts}
                   >
                     <img src={codexIcon} alt="Codex" style={styles.tabIcon} />
                     <span>Codex</span>
@@ -510,6 +549,7 @@ export default function AccountsPage() {
                   onChange={e => setImportAlias(e.target.value)}
                   onKeyDown={e => e.key === "Enter" && handleImport()}
                   autoFocus
+                  disabled={importing || importLoadingAccounts}
                 />
                 <span style={styles.fieldHint}>
                   El alias es solo para identificarla. Puede ser cualquier nombre corto.
@@ -520,12 +560,20 @@ export default function AccountsPage() {
             </div>
 
             <div style={styles.modalFooter}>
-              <button style={styles.cancelBtn} onClick={handleCancelModal}>Cancelar</button>
-              <button style={styles.saveBtn} onClick={handleImport} disabled={importing}>
+              <button
+                style={styles.cancelBtn}
+                onClick={handleCancelModal}
+                disabled={importLoadingAccounts}
+              >
+                Cancelar
+              </button>
+              <button style={styles.saveBtn} onClick={handleImport} disabled={importing || importLoadingAccounts}>
                 {importing
                   ? selectedProvider === "agy"
-                    ? "⏳ Esperando login en navegador…"
+                    ? "⏳ Esperando login…"
                     : "Importando…"
+                  : importLoadingAccounts
+                  ? "⏳ Cargando datos…"
                   : selectedProvider === "agy"
                   ? "🌐 Iniciar login OAuth"
                   : "✅ Importar y guardar"}
@@ -579,7 +627,7 @@ const styles: Record<string, React.CSSProperties> = {
   deleteBtn: { padding: "6px 10px", border: "1px solid var(--color-danger-border)", borderRadius: "var(--radius-md)", background: "var(--color-danger-bg)", color: "var(--color-danger-text)", fontSize: 12, cursor: "pointer", fontWeight: 600 },
   // Modal
   overlay: { position: "fixed" as const, inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 },
-  modal: { background: "var(--color-bg)", border: "1px solid var(--color-border)", borderRadius: "var(--radius-lg)", padding: 24, width: "min(480px, 90vw)", display: "flex", flexDirection: "column" as const, gap: 16, maxHeight: "90vh", overflowY: "auto" as const },
+  modal: { background: "var(--color-bg)", border: "1px solid var(--color-border)", borderRadius: "var(--radius-lg)", padding: 24, width: "min(480px, 90vw)", display: "flex", flexDirection: "column" as const, gap: 16, maxHeight: "90vh", overflowY: "auto" as const, position: "relative" as const },
   modalHeader: { display: "flex", justifyContent: "space-between", alignItems: "center" },
   modalTitle: { fontSize: 16, fontWeight: 700, color: "var(--color-text)", margin: 0 },
   modalBody: { display: "flex", flexDirection: "column" as const, gap: 12 },
@@ -595,4 +643,11 @@ const styles: Record<string, React.CSSProperties> = {
   modalFooter: { display: "flex", gap: 10, justifyContent: "flex-end" },
   cancelBtn: { padding: "8px 16px", border: "1px solid var(--color-btn-border)", borderRadius: "var(--radius-md)", background: "var(--color-btn-bg)", color: "var(--color-btn-text)", fontSize: 13, cursor: "pointer" },
   saveBtn: { padding: "8px 18px", border: "1px solid var(--color-primary)", borderRadius: "var(--radius-md)", background: "var(--color-primary)", color: "var(--color-on-primary)", fontSize: 13, cursor: "pointer", fontWeight: 600 },
+  // Spinner overlay dentro del modal
+  spinnerOverlay: { position: "absolute" as const, inset: 0, background: "rgba(0,0,0,0.04)", borderRadius: "var(--radius-lg)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 10, backdropFilter: "blur(3px)" },
+  spinnerBox: { display: "flex", flexDirection: "column" as const, alignItems: "center", gap: 14, padding: "32px 24px", textAlign: "center" as const, maxWidth: 320, background: "var(--color-bg)", border: "1px solid var(--color-border)", borderRadius: "var(--radius-lg)", boxShadow: "0 4px 24px rgba(0,0,0,0.12)" },
+  spinner: { width: 36, height: 36, border: "3px solid var(--color-border)", borderTopColor: "var(--color-primary)", borderRadius: "50%", animation: "spin 0.8s linear infinite", flexShrink: 0 },
+  spinnerText: { fontSize: 15, fontWeight: 600, color: "var(--color-text)", margin: 0 },
+  spinnerSub: { fontSize: 12, color: "var(--color-text-secondary)", margin: 0, lineHeight: 1.5 },
+  cancelSubtleBtn: { marginTop: 4, padding: "4px 10px", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", background: "transparent", color: "var(--color-text-disabled)", fontSize: 11, cursor: "pointer", letterSpacing: "0.01em" },
 };
