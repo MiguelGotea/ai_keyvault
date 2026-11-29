@@ -250,6 +250,7 @@ pub async fn get_pings(account_id: String) -> Result<Vec<PingRecord>, String> {
 pub async fn post_ping(
     account_id: String,
     provider: String,
+    pool: String,
     device_id: String,
     success: bool,
     error: Option<String>,
@@ -259,6 +260,7 @@ pub async fn post_ping(
     let payload = PostPingPayload {
         account_id,
         provider,
+        pool,
         device_id,
         success,
         error,

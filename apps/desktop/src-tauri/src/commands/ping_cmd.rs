@@ -50,8 +50,8 @@ pub async fn execute_real_ping(
     vault_state: State<'_, VaultState>,
     account_id: String,
     provider: String,
-    /// Pool para el que se hace el ping (ej: "gemini-weekly", "claude-gpt-weekly").
-    /// Se registra en ping_log para saber qué pool fue pingeado y no repetir innecesariamente.
+    // Pool al que corresponde el ping (ej: "gemini-weekly", "claude-gpt-weekly").
+    // Se registra en ping_log para saber qué pool fue pingeado y no repetir innecesariamente.
     pool: String,
     device_id: String,
     force: bool,
