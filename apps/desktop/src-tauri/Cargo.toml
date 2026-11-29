@@ -7,7 +7,7 @@
 
 [package]
 name = "ai-keyvault-desktop"
-version = "0.3.20"
+version = "0.3.21"
 description = "AI KeyVault — Bóveda y tablero para cuentas de agentes de IA"
 authors = ["MiguelGotea"]
 edition = "2021"
