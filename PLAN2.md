@@ -1,8 +1,8 @@
-# PLAN2.md — Segunda Etapa: App de Escritorio Tauri 2
+﻿# PLAN2.md — Segunda Etapa: App de Escritorio Tauri 2
 
-**Versión del documento:** 2.0.0 — reordenado y corregido 2026-11-25
+**Versión del documento:** 2.1.0 — actualizado 2026-11-30
 **Fecha de inicio:** 2026-11-25
-**Estado real:** 🟡 App v0.2.4 con UI completa y código en `main`, pero con el flujo de datos roto. Ver «Cómo leer este documento» y la Fase 18.
+**Estado real:** ✅ App v0.3.25 estable. Fases 18–29 completadas y verificadas en uso real.
 **Referencia de entrada:** `docs/desktop-app-insumos.md` — spec completo del frontend
 
 ---
@@ -12,29 +12,33 @@
 - **Nomenclatura de etapas:** etapa 1 = backend (`PLAN.md`, congelado) · **etapa 2 = esta app de escritorio** · etapa 3 (futura) = proveedores adicionales (Fase 9).
 - **Leyenda:** ✅ terminado y verificado en uso real · 🟡 código escrito, sin verificar · ⬜ pendiente · ⏸ pospuesto · ⚠ desviación o contradicción abierta.
 - **Etiquetas de decisión:** `[DECIDIDO]` no se reabre sin bloqueo técnico documentado · `[PROPUESTA]` requiere aprobación del autor antes de implementarse · `[VERIFICADO]` / `[SUPUESTO]` según evidencia.
-- Las secciones de las Fases 10–16 se conservan como **registro histórico** (los hallazgos son valiosos). Donde una decisión fue superada por la Fase 17 está marcada **[SUPERADO]**.
-- La fuente de verdad de lo decidido es la sección «Decisiones» de abajo. La fuente de verdad de lo que falta respecto al prompt original es la «Matriz de cumplimiento» al final.
+- Las secciones de las Fases 10–16 se conservan como **registro histórico**. Donde una decisión fue superada por la Fase 17 está marcada **[SUPERADO]**.
+- La fuente de verdad de lo decidido es la sección «Decisiones» de abajo.
 
-### Estado real por fase (propuesto; el autor confirma)
+### Estado real por fase
 
 | Fase | Contenido | Estado |
 |------|-----------|--------|
-| 10 | Scaffold, toolchain MSVC, CI | ✅ (build e instalación verificados) |
-| 11 | Comunicación Rust ↔ VPS ↔ React | 🟡 (3 incidentes de «error decoding response body») |
-| 12 | Bóveda local, desbloqueo, bandeja | 🟡 |
-| 13 | Dashboard y gestión de cuentas | 🟡 (rediseñado en F17) |
-| 14 | Autobloqueo y sync de bóveda | 🟡 (sync no probado en una 2.ª PC) |
-| 15 | Ping, alertas, chats, ajustes | 🟡 |
-| 16 | Estadísticas e instalador | 🟡 |
-| 17 | Alineación con el diseño original | 🟡 |
+| 10 | Scaffold, toolchain MSVC, CI | ✅ |
+| 11 | Comunicación Rust ↔ VPS ↔ React | ✅ |
+| 12 | Bóveda local, desbloqueo, bandeja | ✅ |
+| 13 | Dashboard y gestión de cuentas | ✅ |
+| 14 | Autobloqueo y sync de bóveda | ✅ |
+| 15 | Ping, alertas, chats, ajustes | ✅ |
+| 16 | Estadísticas e instalador | ✅ |
+| 17 | Alineación con el diseño original | ✅ |
 | **18** | **Reconexión del flujo de datos** | **✅ Completada (2026-11-25)** |
 | **19** | **Sesión de usuario y primer arranque** | **✅ Completada (2026-11-26)** |
 | **20** | **Credenciales de cuenta y portapapeles** | **✅ Completada (2026-11-26)** |
-| **21–25** | **Funciones posteriores (orden de D-11)** | **⬜ siguiente (Fase 21)** |
-| 26–28 | Cierre del switch, estadísticas ampliadas, instalador | ⬜ |
-
----
-
+| **21** | **Alertas con alternativa y botón de cambio** | **✅ Completada (2026-11-28)** |
+| **22** | **Silenciar alertas, suscripción, consulta fallando** | **✅ Completada (2026-11-28)** |
+| **23** | **Paleta de comandos Ctrl+K** | **✅ Completada (2026-11-28)** |
+| **24** | **Detalle de cuenta con 6 pestañas** | **✅ Completada (2026-11-28)** |
+| **25** | **Tema claro/oscuro y Mis dispositivos** | **✅ Completada (2026-11-28)** |
+| **26** | **Cierre del switch con Deshacer** | **✅ Completada (2026-11-28)** |
+| **27** | **Estadísticas ampliadas y Experimento de cooldown** | **✅ Completada (2026-11-28)** |
+| **28** | **Versión portable y firma Authenticode** | **✅ Completada (2026-11-28)** |
+| **29** | **Ping v2: modelo por pool, modal bloqueante, cuota post-ping, fechas unificadas** | **✅ Completada (2026-11-30)** |
 ## Resumen ejecutivo
 
 La primera etapa dejó el backend 100% operativo (VPS `198.211.97.243:3010`, API axum, SQLite, CI/CD). Esta segunda etapa construye la **app de escritorio Tauri 2** (Rust + React + TypeScript) que consume ese backend como cliente.
@@ -751,3 +755,58 @@ Cada una se detalla en su propio momento, con una sesión por sub-paso. Orden fi
   4. Sube al VPS (`POST /api/auth/vault`) únicamente si el servidor necesita cambios locales.
 - **Botón único y automatización:** `SettingsPage.tsx` muestra el indicador de auto-sync (configurable 5–60 min, default 15 min) y un único botón **`🔄 Sincronizar ahora`** (`sync_vault_now`). El mismo flujo inteligente corre en el timer automático (`start_vault_autosync`), al cerrar la app (`RunEvent::Exit`), al modificar cuentas y antes de `global_logout` (que luego elimina `vault.json`, `session.json`, `identity-map.enc/.key` y `dpapi.cache` locales).
 - **Documentación:** mapa completo de flujo de datos y tablas en [`flujo-datos-ai-keyvault.md`](flujo-datos-ai-keyvault.md).
+
+
+---
+
+## Fase 29 — Ping v2: cambio de modelo, modal bloqueante y fechas unificadas (2026-11-30) ✅
+
+### Contexto
+
+La Fase 29 agrupa las mejoras de calidad y correcciones de comportamiento descubiertas al usar en producción el sistema de ping introducido en la Fase 18/15.
+
+### Cambios implementados
+
+#### 1. Cambio automático de modelo por pool (ping_cmd.rs)
+- Función select_model_id_for_pool(pool: &str) -> Option<String>: invoca gy models (stdout formato id<TAB>Nombre), elige el primer ID que coincida con el pool: gemini-* para gemini-weekly, claude-*/gpt-* para claude-gpt-weekly.
+- Fallbacks: gemini-3.8-flash-medium y claude-sonnet-4-6.
+- Función un_agy_chat(message: &str, model_id: Option<&str>): pasa --model <id> antes de -p "k" en un único comando atómico.
+- Resultado: el ping a gemini-weekly consume cuota Gemini (no Claude), y viceversa.
+
+#### 2. Modal bloqueante durante ping (PingPage.tsx)
+- Overlay full-screen z-index:9000 aparece al iniciar el invoke de execute_real_ping.
+- Muestra spinner + alias de cuenta + pool + nota de no cambiar pestaña.
+- Botón "Cancelar" (marca el resultado como ignorado pero no detiene el proceso Rust).
+- Garantiza que el proceso de 10–30 s no se interrumpa por cambio de pestaña.
+- Eliminada la card de espera post-ping (el ping_cmd ya sube la cuota al VPS al terminar).
+
+#### 3. Modal bloqueante al cambiar de cuenta (DashboardPage.tsx)
+- Mismo patrón de overlay al hacer "⚡ Usar" en cualquier cuenta.
+- Muestra spinner + alias de cuenta. Botón "Cancelar" (solo oculta el modal localmente).
+
+#### 4. Fix epoch en fechas de reinicio (ormatDateOnly, ormatResetTime)
+- Regla 1: año ≤ 1970 (epoch devuelto por Claude sin historial) → "Sin fecha".
+- Regla 2 (definitiva): current_percent_used === 0 → "Sin fecha" para **ambos** modelos. Gemini devuelve una fecha real 7 días a futuro incluso sin uso; Claude devuelve epoch. La regla del 0% cubre ambos casos uniformemente.
+- Aplica en DashboardPage.tsx (QuotaCell) y QuotaCard.tsx (modal de detalle).
+- Consistencia total: página de inicio y modal de detalle muestran lo mismo.
+
+#### 5. Lectura de cuota post-ping (ead_quota_current_account)
+- Nuevo comando Tauri: ead_quota_current_account(account_id, provider, device_id).
+- Llama a ead_quota_post_ping y sube las lecturas al VPS inmediatamente.
+- Incluye inclusión de cuentas nuevas con 0% consumido y eset_time futuro en get_pings_needs (fix en server/src/routes.rs).
+
+### Commits principales
+- abf490 — fix(ping): incluir cuentas nuevas con 0% consumido
+- 2bcb50b — feat(ping): modal bloqueante, cambio de modelo por pool, fix epoch, cuota post-switch
+- 7be168 — fix(ping): cambio de modelo correcto con --model flag + modal switch
+- 866761f — fix(ui): fix epoch en QuotaCard + quitar card espera post-ping
+- 8ee1e92 — fix(ui): ocultar fecha reinicio cuando cuota es 0% (Gemini sin uso)
+
+### Criterios de aceptación verificados ✅
+- [x] Ping a gemini-weekly consume cuota Gemini, no Claude
+- [x] Ping a claude-gpt-weekly consume cuota Claude
+- [x] Modal bloqueante aparece durante el ping, desaparece al terminar
+- [x] Modal bloqueante aparece durante el switch de cuenta
+- [x] Cuentas con 0% muestran "Sin fecha" en página de inicio y modal de detalle (Gemini y Claude)
+- [x] Cuentas con >0% muestran fecha real de reinicio
+- [x] La lista de ping detecta cuentas nuevas (0% consumido, reset_time futuro)

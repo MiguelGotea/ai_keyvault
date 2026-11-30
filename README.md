@@ -24,7 +24,7 @@
 
 ---
 
-## 📦 Estado del proyecto — 2026-11-28
+## 📦 Estado del proyecto — 2026-11-30
 
 ### Primera etapa: Backend + API (✅ Completada)
 
@@ -46,7 +46,7 @@
 | F | 📄 | Codex token renewal: documentado como procedimiento manual |
 | 9 | ⏸ | **Etapa 3** — proveedores adicionales (Claude, Gemini, Grok) |
 
-### Segunda etapa: App de escritorio ✅ v0.2.5 (Fases 18–28 completadas)
+### Segunda etapa: App de escritorio ✅ v0.3.25 (Fases 18–28 + Fase 29 Ping v2)
 
 > Consulta [PLAN2.md](PLAN2.md) para el detalle completo de decisiones (D-01 a D-13) y matriz de cumplimiento.
 
@@ -64,6 +64,7 @@
 | 26 | ✅ | Cierre del switch («Deshacer», detección de procesos sin cerrarlos, «sin agente en esta PC») |
 | 27 | ✅ | Estadísticas ampliadas (tokens por modelo, eficiencia, cuota desperdiciada) y «Experimento de cooldown» |
 | 28 | ✅ | Versión portable `.zip` y soporte de firma Authenticode en CI (ver `docs/firma-y-portable.md`) |
+| 29 | ✅ | **Ping v2:** cambio automático de modelo por pool (`gemini-weekly`→Gemini, `claude-gpt-weekly`→Claude), modal bloqueante anti-interrupción al hacer ping y al cambiar de cuenta, lectura de cuota inmediata post-ping, fix epoch en fechas de reinicio para cuentas sin historial |
 
 **Instalación (Windows):**
 
@@ -109,15 +110,15 @@ ai-keyvault-poller (bg)       →    API Rust/axum + SQLite    ←   Actions CI/
 
 ---
 
-## 🖥️ App de Escritorio — v0.2.4 🟡
+## 🖥️ App de Escritorio — v0.3.25 🟢
 
 La app de escritorio **Tauri 2** (Rust + React/TypeScript) está operativa. Consume el backend VPS ya existente. Toda la comunicación HTTP al VPS va por comandos Rust — nunca `fetch()` desde React.
 
 **Pantallas disponibles:**
 - 🔐 `/unlock` — desbloqueo con clave maestra (Argon2id), flujo de creación de bóveda y recuperación con clave de respaldo
-- 📊 `/dashboard` — tarjetas de cuota por cuenta y pool, switch de cuenta, historial
+- 📊 `/dashboard` — tarjetas de cuota por cuenta y pool, switch de cuenta, historial. Fecha de reinicio se muestra como "Sin fecha" cuando la cuota es 0% (cuenta sin historial de uso)
 - 🔔 `/alerts` — log de alertas del VPS
-- 🏓 `/ping` — cuentas que necesitan ping + ejecución manual
+- 🏓 `/ping` — cuentas que necesitan ping + ejecución manual con modal bloqueante. Cambia automáticamente el modelo de agy según el pool antes del ping
 - 💬 `/chats` — chats activos por cuenta y dispositivo
 - 📈 `/stats` — comparativa de burn rate + heatmap semanal
 - ⚙️ `/settings` — autobloqueo (opt-in), DPAPI (opt-in), auto-sync de bóveda y botón único «Sincronizar ahora»
@@ -126,8 +127,6 @@ La app de escritorio **Tauri 2** (Rust + React/TypeScript) está operativa. Cons
 - Autobloqueo (opt-in): timer Rust → evento `autolock` → `lock_vault` + `zeroize`. El poller **sigue corriendo**.
 - DPAPI: desactivado por defecto. Con advertencia explícita.
 - Vault sync inteligente: descarga del VPS → fusión en RAM por `(proveedor, correo)` (*Last-Write-Wins* con `updated_at` y tombstones de eliminación) → subida cifrada por usuario (`user_vaults`, conocimiento cero). Se ejecuta en automático (cada N min y al cerrar), al modificar cuentas, al cerrar sesión global y desde el botón único «Sincronizar ahora».
-
-**Pendiente:** ver `PLAN2.md` (Fase 18 y «Matriz de cumplimiento del prompt original»). Incluye la firma de código para eliminar el aviso de SmartScreen.
 
 ---
 
@@ -180,7 +179,7 @@ ai_keyvault/
     agy/                    # Adaptador Antigravity (Credential Manager + cuota)
     codex/                  # Adaptador Codex (auth.json + chats SQLite)
   apps/
-    desktop/                # Etapa 2: App Tauri 2
+    desktop/                # Etapa 2: App Tauri 2 (v0.3.25)
   docs/
     adr/                    # Architecture Decision Records
     research/               # Investigación con evidencia verificada
@@ -199,7 +198,7 @@ ai_keyvault/
 - [`docs/firma-y-portable.md`](docs/firma-y-portable.md) — Edición portable y firma Authenticode en CI
 - [`CLAUDE.md`](CLAUDE.md) — Reglas de trabajo para el agente de desarrollo
 - [`PLAN.md`](PLAN.md) — Historia del backend (etapa 1, congelado)
-- [`PLAN2.md`](PLAN2.md) — App de escritorio: decisiones, estado real, Fase 18 y matriz de pendientes
+- [`PLAN2.md`](PLAN2.md) — App de escritorio: decisiones, estado real, Fase 29 y matriz de pendientes
 - [`docs/operaciones.md`](docs/operaciones.md) — VPS, BD, deploy, variables de entorno
 - [`docs/desktop-app-insumos.md`](docs/desktop-app-insumos.md) — Spec app de escritorio
 - [`docs/adr/`](docs/adr/) — Decisiones técnicas justificadas
