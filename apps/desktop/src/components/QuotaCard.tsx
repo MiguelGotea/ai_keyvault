@@ -38,8 +38,12 @@ export default function QuotaCard({ pool, onSelectAccount }: Props) {
   }
 
   function formatResetTime(isoDate: string | null): string {
-    if (!isoDate) return "—";
-    return new Date(isoDate).toLocaleString("es-MX", {
+    if (!isoDate) return "Sin fecha";
+    const d = new Date(isoDate);
+    if (Number.isNaN(d.getTime())) return "Sin fecha";
+    // Epoch ≤ 1970: sin historial de uso → sin fecha definida
+    if (d.getFullYear() <= 1970) return "Sin fecha";
+    return d.toLocaleString("es-MX", {
       weekday: "short",
       month: "short",
       day: "numeric",
@@ -107,12 +111,16 @@ export default function QuotaCard({ pool, onSelectAccount }: Props) {
             </span>
           </div>
         )}
-        {pool.reset_time && (
-          <div style={styles.metaItem}>
-            <span style={styles.metaLabel}>Reinicia</span>
-            <span style={styles.metaValue}>{formatResetTime(pool.reset_time)}</span>
-          </div>
-        )}
+        {(() => {
+          const rt = formatResetTime(pool.reset_time ?? null);
+          if (rt === "Sin fecha") return null;
+          return (
+            <div style={styles.metaItem}>
+              <span style={styles.metaLabel}>Reinicia</span>
+              <span style={styles.metaValue}>{rt}</span>
+            </div>
+          );
+        })()}
         {pool.last_read_at && (
           <div style={styles.metaItem}>
             <span style={styles.metaLabel}>Leído</span>

@@ -5,32 +5,14 @@
  * Flujo post-ping:
  * 1. Se muestra un modal bloqueante de pantalla completa con spinner.
  *    El modal impide cambiar de pestaña (evitando que el proceso se interrumpa).
- * 2. Al terminar el invoke(), se oculta el modal y el item de la lista.
- * 3. Se muestra una "card de espera" con spinner para esa cuenta.
- * 4. Se hace polling automático al servidor cada POLL_INTERVAL_MS
- *    hasta POLL_MAX_ATTEMPTS veces.
- * 5. Si en algún intento la cuenta ya no aparece en needs → la card desaparece.
- *    Si se agota el tiempo → la card también desaparece (el poller tardó más).
+ * 2. Al terminar el invoke(), se oculta el modal y el item desaparece de la lista.
+ *    El ping_cmd ya subió la lectura de cuota al VPS, no hace falta polling adicional.
  */
 import { invoke } from "@tauri-apps/api/core";
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useRef } from "react";
 import { useCommand } from "../hooks/useCommand";
 import type { PingNeedItem, AccountInfo } from "../types/api";
 import es from "../i18n/es.json";
-
-const POLL_INTERVAL_MS = 15_000;  // cada 15 s
-const POLL_MAX_ATTEMPTS = 6;      // máximo 90 s de espera
-
-/** Metadatos de una cuenta que espera confirmación post-ping. */
-interface PendingRefresh {
-  key: string;
-  account_id: string;
-  alias: string;
-  pool: string;
-  pingDurationMs: number;
-  startedAt: number;    // Date.now() al iniciar el polling
-  attempt: number;      // intento actual (0-based)
-}
 
 export default function PingPage() {
   const [pinging, setPinging] = useState<string | null>(null);
@@ -40,8 +22,6 @@ export default function PingPage() {
   const [results, setResults] = useState<Record<string, string>>({});
   // Items ya pingeados — ocultos de la lista principal
   const [pingedKeys, setPingedKeys] = useState<Set<string>>(new Set());
-  // Items esperando confirmación de cuota actualizada
-  const [pendingRefresh, setPendingRefresh] = useState<PendingRefresh[]>([]);
 
   // Cuentas de la bóveda (fuente de verdad)
   const vaultAccounts = useCommand<AccountInfo[]>("list_vault_accounts", {});
@@ -60,46 +40,6 @@ export default function PingPage() {
         .filter(item => !pingedKeys.has(`${item.provider}:${item.account_id}:${item.pool}`)),
     [needs.data, accountById, pingedKeys]
   );
-
-  // ── Polling post-ping ───────────────────────────────────────────────────────
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  useEffect(() => {
-    if (pendingRefresh.length === 0) {
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-      return;
-    }
-
-    if (pollTimerRef.current) return; // ya hay un timer activo
-
-    pollTimerRef.current = setInterval(() => {
-      needs.refetch();
-
-      setPendingRefresh(prev => {
-        const stillPending = prev
-          .map(p => ({ ...p, attempt: p.attempt + 1 }))
-          .filter(p => {
-            // Quitar si el servidor ya no la lista entre las que necesitan ping
-            const stillInNeeds = (needs.data ?? []).some(
-              n => `${n.provider}:${n.account_id}:${n.pool}` === p.key
-            );
-            // O si agotó los intentos
-            return stillInNeeds && p.attempt < POLL_MAX_ATTEMPTS;
-          });
-        return stillPending;
-      });
-    }, POLL_INTERVAL_MS);
-
-    return () => {
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-    };
-  }, [pendingRefresh.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Acción ping ─────────────────────────────────────────────────────────────
   async function doPing(item: PingNeedItem) {
@@ -139,24 +79,8 @@ export default function PingPage() {
           [key]: `⚠️ Sesión activa detectada (${result.blocking_processes.join(", ")}). Cierra agy primero.`,
         }));
       } else if (result.success) {
-        // 1. Ocultar de la lista principal
+        // Ocultar de la lista principal — el ping_cmd ya subió la cuota al VPS
         setPingedKeys(prev => new Set([...prev, key]));
-        // 2. Encolar en espera de confirmación (spinner)
-        const alias = accountById.get(item.account_id)?.alias ?? item.account_id;
-        setPendingRefresh(prev => [
-          ...prev,
-          {
-            key,
-            account_id: item.account_id,
-            alias,
-            pool: item.pool,
-            pingDurationMs: result.duration_ms,
-            startedAt: Date.now(),
-            attempt: 0,
-          },
-        ]);
-        // 3. Refrescar inmediatamente — el ping_cmd ya subió las lecturas de cuota al VPS
-        needs.refetch();
       } else {
         setResults(r => ({
           ...r,
@@ -183,12 +107,6 @@ export default function PingPage() {
   }
 
   const isLoading = needs.loading || vaultAccounts.loading;
-
-  // Tiempo transcurrido como texto legible
-  function elapsed(startedAt: number) {
-    const s = Math.floor((Date.now() - startedAt) / 1000);
-    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-  }
 
   return (
     <div style={styles.page}>
@@ -231,35 +149,6 @@ export default function PingPage() {
       {isLoading && <div style={styles.hint}>Verificando cuentas…</div>}
       {needs.error && <div style={styles.error}>{needs.error}</div>}
 
-      {/* ── Cards de espera post-ping (spinner) ── */}
-      {pendingRefresh.length > 0 && (
-        <div style={styles.list}>
-          {pendingRefresh.map(p => (
-            <div key={p.key} style={styles.pendingRow}>
-              <div style={styles.info}>
-                <span style={styles.accountId}>{p.alias}</span>
-                <span style={styles.meta}>{p.pool} · ping en {p.pingDurationMs} ms</span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <span style={styles.spinnerWrap}>
-                  <span style={styles.spinnerSmall} />
-                </span>
-                <span style={{ fontSize: 12, color: "var(--color-text-secondary)" }}>
-                  Esperando actualización de cuota… ({elapsed(p.startedAt)})
-                </span>
-                <button
-                  style={styles.refreshBtn}
-                  onClick={() => needs.refetch()}
-                  title="Verificar ahora"
-                >
-                  🔄
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
       {!isLoading && (vaultAccounts.data ?? []).length === 0 && (
         <div style={styles.empty}>
           <span style={{ fontSize: 36 }}>🗝️</span>
@@ -267,7 +156,7 @@ export default function PingPage() {
         </div>
       )}
 
-      {!isLoading && (vaultAccounts.data ?? []).length > 0 && filteredNeeds.length === 0 && pendingRefresh.length === 0 && (
+      {!isLoading && (vaultAccounts.data ?? []).length > 0 && filteredNeeds.length === 0 && (
         <div style={styles.empty}>
           <span style={{ fontSize: 36 }}>✅</span>
           <p>{es.ping.sin_cuentas}</p>
@@ -328,14 +217,10 @@ const styles: Record<string, React.CSSProperties> = {
   empty: { display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: 48, color: "var(--color-text-secondary)", textAlign: "center" },
   list: { display: "flex", flexDirection: "column", gap: 8 },
   row: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", background: "var(--color-bg)", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", gap: 12, flexWrap: "wrap" as const },
-  // Card de espera post-ping: fondo ligeramente azulado para distinguirla
-  pendingRow: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", background: "color-mix(in srgb, var(--color-primary) 6%, var(--color-bg))", border: "1px solid color-mix(in srgb, var(--color-primary) 30%, transparent)", borderRadius: "var(--radius-md)", gap: 12, flexWrap: "wrap" as const },
   info: { display: "flex", flexDirection: "column" as const, gap: 3 },
   accountId: { fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--color-text)", fontWeight: 600 },
   meta: { fontSize: 11, color: "var(--color-text-disabled)" },
   pingBtn: { padding: "7px 14px", border: "1px solid var(--color-primary)", borderRadius: "var(--radius-md)", background: "var(--color-primary)", color: "var(--color-on-primary)", fontSize: 13, cursor: "pointer", fontWeight: 600 },
-  refreshBtn: { padding: "4px 8px", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", background: "transparent", cursor: "pointer", fontSize: 14 },
-  spinnerWrap: { display: "inline-flex", alignItems: "center", justifyContent: "center" },
   // spinner grande — usado en el modal bloqueante
   spinner: {
     display: "inline-block",
@@ -343,16 +228,6 @@ const styles: Record<string, React.CSSProperties> = {
     height: 40,
     flexShrink: 0,
     border: "3px solid var(--color-border)",
-    borderTopColor: "var(--color-primary)",
-    borderRadius: "50%",
-    animation: "spin 0.8s linear infinite",
-  },
-  // spinner pequeño inline — usado en las cards de espera post-ping
-  spinnerSmall: {
-    display: "inline-block",
-    width: 16,
-    height: 16,
-    border: "2px solid color-mix(in srgb, var(--color-primary) 25%, transparent)",
     borderTopColor: "var(--color-primary)",
     borderRadius: "50%",
     animation: "spin 0.8s linear infinite",
