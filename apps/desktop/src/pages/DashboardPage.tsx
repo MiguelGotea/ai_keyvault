@@ -338,6 +338,29 @@ export default function DashboardPage() {
 
   return (
     <div style={styles.page}>
+
+      {/* ── Modal bloqueante durante switch de cuenta ── */}
+      {switchingAccount !== null && (
+        <div style={styles.switchOverlay}>
+          <div style={styles.switchModal}>
+            <div style={styles.switchSpinner} />
+            <p style={styles.switchModalTitle}>Iniciando sesión…</p>
+            <p style={styles.switchModalSub}>
+              {vaultList.find(a => a.id === switchingAccount)?.alias ?? switchingAccount}
+            </p>
+            <p style={styles.switchModalNote}>
+              Leyendo cuota y verificando credenciales…{"\n"}Espera un momento.
+            </p>
+            <button
+              style={styles.switchCancelBtn}
+              onClick={() => setSwitchingAccount(null)}
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Header */}
       <div style={styles.pageHeader}>
         <h2 style={styles.pageTitle}>Inicio — Cuotas y cuentas</h2>
@@ -873,4 +896,42 @@ const styles: Record<string, React.CSSProperties> = {
   spinnerText: { fontSize: 15, fontWeight: 600, color: "var(--color-text)", margin: 0 },
   spinnerSub: { fontSize: 12, color: "var(--color-text-secondary)", margin: 0, lineHeight: 1.5 },
   cancelSubtleBtn: { marginTop: 4, padding: "4px 10px", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", background: "transparent", color: "var(--color-text-disabled)", fontSize: 11, cursor: "pointer", letterSpacing: "0.01em" },
+  // ── Modal bloqueante durante switch de cuenta ─────────────────────────────
+  switchOverlay: {
+    position: "fixed" as const,
+    inset: 0,
+    background: "rgba(0,0,0,0.6)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 9000,
+    backdropFilter: "blur(4px)",
+  },
+  switchModal: {
+    background: "var(--color-bg)",
+    border: "1px solid var(--color-border)",
+    borderRadius: "var(--radius-lg)",
+    padding: "36px 32px",
+    display: "flex",
+    flexDirection: "column" as const,
+    alignItems: "center",
+    gap: 14,
+    maxWidth: 360,
+    width: "90vw",
+    textAlign: "center" as const,
+    boxShadow: "0 8px 40px rgba(0,0,0,0.25)",
+  },
+  switchSpinner: {
+    width: 40,
+    height: 40,
+    flexShrink: 0,
+    border: "3px solid var(--color-border)",
+    borderTopColor: "var(--color-primary)",
+    borderRadius: "50%",
+    animation: "spin 0.8s linear infinite",
+  },
+  switchModalTitle: { fontSize: 16, fontWeight: 700, color: "var(--color-text)", margin: 0 },
+  switchModalSub: { fontSize: 13, color: "var(--color-text-secondary)", fontFamily: "var(--font-mono)", margin: 0 },
+  switchModalNote: { fontSize: 12, color: "var(--color-text-disabled)", margin: 0, lineHeight: 1.6, whiteSpace: "pre-line" as const },
+  switchCancelBtn: { marginTop: 6, padding: "6px 16px", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", background: "transparent", color: "var(--color-text-disabled)", fontSize: 12, cursor: "pointer" },
 };

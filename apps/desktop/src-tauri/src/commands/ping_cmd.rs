@@ -164,18 +164,15 @@ async fn execute_real_ping_windows(
     write_cred_to_credman(&email, &token_json)?;
     info!("🏓 Ping: credencial de '{}' cargada en Credential Manager.", email);
 
-    // ── Paso 5: Cambiar modelo al adecuado para el pool antes del ping ───────
-    // agy usa el último modelo configurado. Para que el ping consuma del pool
-    // correcto hay que asegurarse de que el modelo activo pertenezca al pool:
-    //   gemini-weekly  → modelo Gemini (Gemini 4 Hydrogen, Gemini 3.8 Flash…)
-    //   claude-gpt-weekly → modelo Claude (Claude Sonnet…) o GPT
-    // Esto es best-effort: si falla, el ping continúa con el modelo actual.
-    switch_model_for_pool(&pool);
+    // ── Paso 5: Seleccionar modelo según pool ────────────────────────────────
+    // agy -p "k" usa el modelo que esté configurado. Para que el ping consuma
+    // del pool correcto se pasa --model <id> directamente al comando de ping.
+    // Usamos `agy models` para obtener los IDs disponibles en esta cuenta.
+    let model_id = select_model_id_for_pool(&pool);
 
-    // ── Paso 5b: Ejecutar agy -p "k" (modo print, sin ventana visible) ──────
-    // NOTA: `agy -p "prompt"` es el modo no-interactivo correcto.
+    // ── Paso 5b: Ejecutar agy -p "k" [--model <id>] ──────────────────────────
     let message = "k";
-    let ping_result = run_agy_chat(message);
+    let ping_result = run_agy_chat(message, model_id.as_deref());
 
     // ── Paso 5b: Leer cuota real mientras la cuenta objetivo está activa ──────
     // La credencial todavía apunta a la cuenta que acabamos de pinguear.
@@ -467,20 +464,18 @@ fn delete_cred_from_credman() {
     }
 }
 
-/// Cambia el modelo activo de agy al adecuado para el pool antes del ping.
+/// Consulta `agy models` y devuelve el ID del modelo adecuado para el pool.
 ///
-/// agy -p "k" usa el modelo que esté configurado en ese momento.
-/// Para que el ping consuma del pool correcto hay que asegurarse que el modelo
-/// activo pertenezca al pool objetivo:
-///  - gemini-weekly  → modelo Gemini  (Gemini 3.8 Flash, Gemini 4 Hydrogen…)
-///  - claude-gpt-*   → modelo Claude  (Claude Sonnet…) o GPT
+/// La salida de `agy models` tiene el formato "id\tNombre legible" por línea:
+///   gemini-3.8-flash-medium    Gemini 3.8 Flash (Medium)
+///   claude-sonnet-4-6          Claude Sonnet 4.6 (Thinking)
+///   gpt-oss-120b-medium        GPT-OSS 120B (Medium)
 ///
-/// Estrategia:
-/// 1. Intentar listar modelos con `agy --print /models` para obtener nombres reales.
-/// 2. Elegir el primero que coincida con el prefijo del pool.
-/// 3. Cambiar modelo con `agy -p "/model <nombre>"`.
-/// 4. Si algo falla → warn + continúa con el modelo actual (best-effort).
-fn switch_model_for_pool(pool: &str) {
+/// El ID se pasa luego con `agy --model <id> -p "k"` para que el ping use
+/// el modelo correcto sin modificar la configuración persistente de agy.
+///
+/// Devuelve None para pools de codex o si no aplica cambio de modelo.
+fn select_model_id_for_pool(pool: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -490,96 +485,96 @@ fn switch_model_for_pool(pool: &str) {
         let is_claude = pool.starts_with("claude") || pool.starts_with("3p");
 
         if !is_gemini && !is_claude {
-            return; // codex u otro proveedor: no aplica
+            return None; // codex u otro proveedor: no aplica
         }
 
-        // Fallbacks si no se puede listar dinámicamente
-        let fallback = if is_gemini {
-            "Gemini 3.8 Flash"
+        // IDs de fallback conocidos si `agy models` falla
+        let fallback_id = if is_gemini {
+            "gemini-3.8-flash-medium"
         } else {
-            "Claude Sonnet"
+            "claude-sonnet-4-6"
         };
 
-        // Paso 1: Listar modelos disponibles (`agy --print /models`)
-        let model_name = match std::process::Command::new("agy")
-            .args(["--print", "/models"])
+        // Ejecutar `agy models` — la salida contiene "id\tNombre" por línea
+        let model_id = match std::process::Command::new("agy")
+            .args(["models"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                // Buscar primera línea que empiece con el prefijo esperado
-                let found = text.lines()
-                    .map(|l| l.trim())
-                    .find(|l| {
-                        let lower = l.to_lowercase();
+            Ok(out) => {
+                // Combinar stdout + stderr (agy imprime a stderr el "Fetching...")
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                // Las líneas de modelo van a stdout en formato "id\tNombre"
+                let text = if stdout.contains('\t') { stdout } else { stderr };
+
+                text.lines()
+                    .filter_map(|l| {
+                        // Extraer sólo el ID (antes del tab)
+                        let id = l.splitn(2, '\t').next()?.trim();
+                        if id.is_empty() { None } else { Some(id.to_string()) }
+                    })
+                    .find(|id| {
                         if is_gemini {
-                            lower.starts_with("gemini")
+                            id.starts_with("gemini")
                         } else {
-                            lower.starts_with("claude") || lower.starts_with("gpt")
+                            id.starts_with("claude") || id.starts_with("gpt")
                         }
                     })
-                    .map(|l| {
-                        // Quitar prefijos de menú interactivo como "> " o "* "
-                        l.trim_start_matches("> ")
-                         .trim_start_matches("* ")
-                         .trim()
-                         .to_string()
-                    });
-                found.unwrap_or_else(|| {
-                    warn!("⚠️ No se encontró modelo para pool '{}' en /models, usando fallback", pool);
-                    fallback.to_string()
-                })
+                    .unwrap_or_else(|| {
+                        warn!(
+                            "⚠️ No se encontró modelo para pool '{}' en 'agy models'. \
+                             Usando fallback '{}'",
+                            pool, fallback_id
+                        );
+                        fallback_id.to_string()
+                    })
             }
-            _ => {
-                warn!("⚠️ No se pudo listar modelos para pool '{}', usando fallback", pool);
-                fallback.to_string()
+            Err(e) => {
+                warn!(
+                    "⚠️ Error ejecutando 'agy models' para pool '{}': {}. \
+                     Usando fallback '{}'",
+                    pool, e, fallback_id
+                );
+                fallback_id.to_string()
             }
         };
 
-        info!("🔄 Cambiando modelo a '{}' para pool '{}'", model_name, pool);
-
-        // Paso 2: Cambiar modelo con `agy -p "/model <nombre>"`
-        let switch_cmd = format!("/model {}", model_name);
-        match std::process::Command::new("agy")
-            .args(["-p", &switch_cmd])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                info!("✅ Modelo cambiado a '{}' para ping de pool '{}'", model_name, pool);
-            }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr);
-                warn!("⚠️ Cambio de modelo para '{}' devolvió error: {}", pool, err.trim());
-            }
-            Err(e) => {
-                warn!("⚠️ No se pudo ejecutar cambio de modelo para '{}': {}", pool, e);
-            }
-        }
+        info!("🔄 Modelo seleccionado para pool '{}': '{}'", pool, model_id);
+        Some(model_id)
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = pool;
+        None
     }
 }
 
-/// Ejecuta `agy -p <message>` sin ventana visible (modo print no-interactivo).
-fn run_agy_chat(message: &str) -> std::io::Result<std::process::Output> {
+/// Ejecuta `agy -p <message> [--model <model_id>]` sin ventana visible.
+///
+/// Si `model_id` es Some, se pasa `--model <id>` para que el ping use
+/// el modelo correcto para el pool, sin modificar la configuración de agy.
+fn run_agy_chat(message: &str, model_id: Option<&str>) -> std::io::Result<std::process::Output> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("agy")
-            .args(["-p", message])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
+        let mut cmd = std::process::Command::new("agy");
+        // Pasar --model ANTES de -p (el orden importa en algunos CLIs)
+        if let Some(mid) = model_id {
+            cmd.args(["--model", mid]);
+        }
+        cmd.args(["-p", message])
+           .creation_flags(CREATE_NO_WINDOW)
+           .output()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::process::Command::new("agy")
-            .args(["-p", message])
-            .output()
+        let mut cmd = std::process::Command::new("agy");
+        if let Some(mid) = model_id {
+            cmd.args(["--model", mid]);
+        }
+        cmd.args(["-p", message]).output()
     }
 }
 

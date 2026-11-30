@@ -221,7 +221,7 @@ export default function PingPage() {
             </p>
             {!cancelled && (
               <button style={styles.cancelPingBtn} onClick={handleCancelPing}>
-                Cancelar (emergencia)
+                Cancelar
               </button>
             )}
           </div>
