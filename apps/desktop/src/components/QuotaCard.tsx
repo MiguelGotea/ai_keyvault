@@ -112,7 +112,9 @@ export default function QuotaCard({ pool, onSelectAccount }: Props) {
           </div>
         )}
         {(() => {
-          const rt = formatResetTime(pool.reset_time ?? null);
+          // Si no se ha consumido nada (0%), la fecha de reinicio no es significativa todavía.
+          // Gemini devuelve fecha real 7d a futuro incluso sin uso → ocultar igual que epoch.
+          const rt = pct === 0 ? "Sin fecha" : formatResetTime(pool.reset_time ?? null);
           if (rt === "Sin fecha") return null;
           return (
             <div style={styles.metaItem}>

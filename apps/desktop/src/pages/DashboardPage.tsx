@@ -61,7 +61,9 @@ function QuotaCell({ pool }: { pool: PoolSummary | undefined }) {
   }
   const pct = Math.round(pool.current_percent_used);
   const color = getPctColor(pct);
-  const dateStr = formatDateOnly(pool.reset_time);
+  // Si no se ha consumido nada (0%), la fecha de reinicio no es significativa todavía.
+  // Gemini devuelve una fecha real 7 días a futuro incluso sin uso → tratar igual que epoch.
+  const dateStr = pct === 0 ? "Sin fecha" : formatDateOnly(pool.reset_time);
 
   return (
     <div style={styles.quotaCell}>
