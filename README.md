@@ -64,7 +64,7 @@
 | 26 | ✅ | Cierre del switch («Deshacer», detección de procesos sin cerrarlos, «sin agente en esta PC») |
 | 27 | ✅ | Estadísticas ampliadas (tokens por modelo, eficiencia, cuota desperdiciada) y «Experimento de cooldown» |
 | 28 | ✅ | Versión portable `.zip` y soporte de firma Authenticode en CI (ver `docs/firma-y-portable.md`) |
-| 29 | ✅ | **Ping v2:** cambio automático de modelo por pool (`gemini-weekly`→Gemini, `claude-gpt-weekly`→Claude), modal bloqueante anti-interrupción al hacer ping y al cambiar de cuenta, lectura de cuota inmediata post-ping, fix epoch en fechas de reinicio para cuentas sin historial |
+| 29 | ✅ | **Ping v2:** selección automática de modelo Gemini (`gemini-weekly`), modal bloqueante anti-interrupción al hacer ping y al cambiar de cuenta, lectura de cuota inmediata post-ping, fix epoch en fechas de reinicio para cuentas sin historial |
 
 **Instalación (Windows):**
 

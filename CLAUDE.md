@@ -30,8 +30,8 @@ Versión: 2.3.0 | Fecha: 2026-11-30
 1. **Bóveda.** Guarda cuentas (agy, Codex) con alias, notas y detalles, y su correo, contraseña y tokens de sesión, todo **cifrado**. En otra PC basta iniciar sesión para ver todo (el servidor nunca descifra).
 2. **Agregar cuenta = login guiado.** La app abre el login oficial del proveedor en el navegador; al terminar, el SO queda logueado y la app **captura** ese login y lo guarda como cuenta de la bóveda. Nunca un formulario manual de tokens.
 3. **Cambiar de cuenta con un clic.** La app escribe el login descifrado en el SO (agy: Credential Manager `gemini:antigravity`; Codex: `~/.codex/auth.json`), verifica y revierte si falla. Sin pedir clave ni abrir navegador. Avisa que hay que reiniciar herramientas; **nunca cierra procesos**. Modal bloqueante previene cambios de pestaña durante el proceso.
-4. **Monitoreo (poller).** Lee periódicamente la cuota por ventana (% usado, fecha de reinicio) y la sube al VPS. La app muestra **cada cuenta de la bóveda** con su última lectura y su antigüedad. *En vivo solo se lee la cuenta activa de cada PC (el login del SO es global); las demás muestran la última lectura conocida.* De ahí salen las **estadísticas** (burn rate, heatmap, comparativa, CSV) y las **alertas** de límite (80 % / 95 %: toast de Windows + ntfy). La fecha de reinicio se muestra como "Sin fecha" cuando el % usado es 0% (nunca se ha consumido cuota — Gemini devuelve fecha futura y Claude devuelve epoch; ambos se normalizan).
-5. **Ping de cooldown.** El reloj de la ventana empieza con el primer uso (H1 verificada). Cuando una cuenta recupera cuota, un ping mínimo (manual por defecto, automático opcional y solo sobre la cuenta activa) reinicia su rotación. El ping cambia automáticamente el modelo de agy según el pool: `gemini-weekly` → modelo Gemini, `claude-gpt-weekly` → modelo Claude/GPT. Modal bloqueante impide cambiar de pestaña durante el ping.
+4. **Monitoreo (poller).** Lee periódicamente la cuota por ventana (% usado, fecha de reinicio) y la sube al VPS. La app muestra **cada cuenta de la bóveda** con su última lectura y su antigüedad. *En vivo solo se lee la cuenta activa de cada PC (el login del SO es global); las demás muestran la última lectura conocida.* De ahí salen las **estadísticas** (burn rate, heatmap, comparativa, CSV) y las **alertas** de límite (80 % / 95 %: toast de Windows + ntfy). La fecha de reinicio se muestra como "Sin fecha" cuando el % usado es 0% (nunca se ha consumido cuota — Gemini devuelve fecha futura o `Quota available`; se normaliza a "Sin fecha").
+5. **Ping de cooldown.** El reloj de la ventana empieza con el primer uso (H1 verificada). Cuando una cuenta recupera cuota, un ping mínimo (manual por defecto, automático opcional y solo sobre la cuenta activa) reinicia su rotación. El ping usa el modelo Gemini de agy (`gemini-weekly` → modelo Gemini). Modal bloqueante impide cambiar de pestaña durante el ping.
 6. **Chats.** Historial de solo lectura (metadatos) de los proyectos en curso por PC. No se reanudan desde la app ni se sube su contenido.
 7. **Respaldo.** `ai_keyvault_data` guarda snapshots **cifrados** por si el VPS se pierde.
 
@@ -281,9 +281,9 @@ Toda afirmación sobre APIs, endpoints o archivos locales no documentados oficia
 
 | Hallazgo | Verificado |
 |----------|-----------|
-| `agy --print /usage` → 3 líneas TSV con datetime local CST | ✅ 2026-11-25 |
+| `agy --print /usage` → pool único `GEMINI MODELS` (`gemini-weekly`) | ✅ 2026-12-04 |
 | `AgyCredentialManager::read()` es función asociada (no método) | ✅ |
-| Pools agy reales: `gemini-weekly`, `claude-gpt-weekly`, `claude-gpt-5h` | ✅ |
+| Pool agy real: `gemini-weekly` (único pool tras actualización de agy) | ✅ 2026-12-04 |
 | Codex: `~/.codex/state_5.sqlite` tabla `threads`, campo `messages` JSON | ✅ |
 | Hipótesis H1 confirmada: reloj empieza con primer uso | ✅ 2026-11-25 |
 | `@` en URLs de curl Windows: usar `%40` encoding | ✅ |

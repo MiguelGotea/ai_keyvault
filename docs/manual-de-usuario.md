@@ -121,7 +121,7 @@ Herramienta para comprobar si el tiempo de reinicio real coincide con la hora re
 
 Analiza tu consumo en ventanas de **7 días**, **14 días** o **30 días**:
 - **Tarjetas superiores:** Tokens acumulados, eficiencia proyectada promedio y cuota desperdiciada estimada.
-- **Tokens por modelo / pool:** desglose de consumo por cada grupo de modelos (`gemini-weekly`, `claude-gpt-weekly`, etc.).
+- **Tokens por modelo / pool:** desglose de consumo por cada grupo de modelos (`gemini-weekly`, `default`, etc.).
 - **Eficiencia y cuota desperdiciada al reset:** estima cuánto porcentaje de cada cuenta se aprovechará antes de su próximo reinicio.
 - **Comparativa y Heatmap:** comparación visual entre cuentas y mapa de calor por día de la semana y hora.
 

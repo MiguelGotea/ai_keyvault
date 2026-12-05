@@ -199,6 +199,10 @@ pub async fn init_db(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await;
-
+    let _ = sqlx::query(
+        "DELETE FROM ping_log WHERE provider = 'agy' AND (pool LIKE 'claude%' OR pool LIKE '3p%')",
+    )
+    .execute(pool)
+    .await;
     Ok(())
 }

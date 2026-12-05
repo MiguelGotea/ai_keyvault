@@ -381,17 +381,15 @@ INFO ✅ Cuota agy recolectada account_id=batidodpitayaclaude44@gmail.com pools=
 ### Resumen de lo implementado
 
 **Poller (`crates/poller/`):** binario `ai-keyvault-poller` que corre periódicamente y:
-1. Lee cuota de agy via `agy --print /usage` → parsea 2-3 pools por ciclo
+1. Lee cuota de agy via `agy --print /usage` → parsea el pool `gemini-weekly` por ciclo
 2. Lee estado del token Codex via `~/.codex/auth.json`
 3. Adquiere lease exclusivo en el VPS antes de subir
 4. Sube lecturas via POST `/api/quota/readings`
 
-**Pools agy soportados:**
+**Pool agy soportado (actualizado 2026-12-04):**
 | Pool | Nombre en BD | Descripción |
 |------|-------------|-------------|
-| Gemini (weekly) | `gemini-weekly` | Límite semanal de modelos Gemini |
-| Claude+GPT (weekly) | `claude-gpt-weekly` | Límite semanal de Claude y GPT |
-| Claude+GPT (5h) | `claude-gpt-5h` | Límite de 5 horas de Claude+GPT (si aparece) |
+| Gemini (weekly) | `gemini-weekly` | Límite semanal de modelos Gemini (único pool de agy) |
 
 **account_id de agy:** leído del Credential Manager de Windows (`gemini:antigravity` → campo `id_token_email` del blob JSON).
 
@@ -489,7 +487,7 @@ Formato:
 ```json
 {
   "last_alerted": {
-    "cuenta@gmail.com:claude-gpt-weekly:Warn": "2026-11-25T10:00:00Z"
+    "cuenta@gmail.com:gemini-weekly:Warn": "2026-11-25T10:00:00Z"
   }
 }
 ```

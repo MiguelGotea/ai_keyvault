@@ -34,9 +34,7 @@ La lógica de ping y alertas se guarda en una tabla de configuración por provee
         "query_interval_active_min": 10,
         "query_interval_inactive_min": 60
       },
-      "gemini-weekly": { ... },
-      "3p-5h": { ... },
-      "3p-weekly": { ... }
+      "gemini-weekly": { ... }
     }
   },
   "codex": {
