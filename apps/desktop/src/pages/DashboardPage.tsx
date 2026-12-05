@@ -19,7 +19,7 @@ import type { PoolSummary, AccountInfo, PollerStatus, SwitchResult } from "../ty
 
 type ProviderTab = "agy" | "codex";
 type ProviderType = "agy" | "codex";
-type SortField = "name" | "email" | "gemini" | "claude" | "quota";
+type SortField = "name" | "email" | "gemini" | "quota";
 type SortDir = "asc" | "desc";
 
 function formatRelativeAge(isoDate: string | null | undefined): string {
@@ -256,15 +256,6 @@ export default function DashboardPage() {
       if (sortField === "gemini") {
         const pa = poolsA.find(p => p.pool === "gemini-weekly")?.current_percent_used ?? -1;
         const pb = poolsB.find(p => p.pool === "gemini-weekly")?.current_percent_used ?? -1;
-        return mult * (pa - pb);
-      }
-      if (sortField === "claude") {
-        const pa =
-          poolsA.find(p => p.pool === "claude-gpt-weekly" || p.pool === "3p-weekly")
-            ?.current_percent_used ?? -1;
-        const pb =
-          poolsB.find(p => p.pool === "claude-gpt-weekly" || p.pool === "3p-weekly")
-            ?.current_percent_used ?? -1;
         return mult * (pa - pb);
       }
       // "quota" (Codex)
@@ -506,9 +497,6 @@ export default function DashboardPage() {
                 <th style={{ ...styles.th, ...styles.thSortable }} onClick={() => handleSort("gemini")}>
                   Gemini Weekly{sortIndicator("gemini")}
                 </th>
-                <th style={{ ...styles.th, ...styles.thSortable }} onClick={() => handleSort("claude")}>
-                  Claude / GPT Weekly{sortIndicator("claude")}
-                </th>
                 <th style={{ ...styles.th, textAlign: "right" }}>Acciones</th>
               </tr>
             </thead>
@@ -516,9 +504,6 @@ export default function DashboardPage() {
               {visibleAccounts.map(account => {
                 const pools = poolsByVpsId[account.id] ?? [];
                 const geminiWeekly = pools.find(p => p.pool === "gemini-weekly");
-                const claudeWeekly = pools.find(
-                  p => p.pool === "claude-gpt-weekly" || p.pool === "3p-weekly"
-                );
                 const isSwitching = switchingAccount === account.id;
 
                 return (
@@ -531,9 +516,6 @@ export default function DashboardPage() {
                     </td>
                     <td style={styles.td}>
                       <QuotaCell pool={geminiWeekly} />
-                    </td>
-                    <td style={styles.td}>
-                      <QuotaCell pool={claudeWeekly} />
                     </td>
                     <td style={{ ...styles.td, textAlign: "right" }}>
                       <div style={styles.rowActions}>

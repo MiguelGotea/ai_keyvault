@@ -84,7 +84,7 @@ fn test_upload_payload_tiene_campos_servidor() {
     let snapshot = QuotaSnapshot {
         account_id: "test@gmail.com".to_string(),
         provider: "agy".to_string(),
-        pool: "claude_gpt".to_string(),
+        pool: "gemini-weekly".to_string(),
         tokens_used: 25_200,
         tokens_limit: 1_000_000,
         percent_used: 2.52,
@@ -116,7 +116,7 @@ fn test_upload_payload_tiene_campos_servidor() {
     assert!(body["source"].is_string());
 
     assert_eq!(body["account_id"], "test@gmail.com");
-    assert_eq!(body["pool"], "claude_gpt");
+    assert_eq!(body["pool"], "gemini-weekly");
     assert_eq!(body["percent_used"], 2.52);
 }
 

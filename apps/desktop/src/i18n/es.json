@@ -42,8 +42,6 @@
     "proveedor_agy": "Antigravity",
     "proveedor_codex": "Codex",
     "pool_gemini_weekly": "Gemini Semanal",
-    "pool_claude_gpt_weekly": "Claude+GPT Semanal",
-    "pool_claude_gpt_5h": "Claude+GPT 5h",
     "pool_codex_default": "Token Codex",
     "reinicia_en": "Reinicia en",
     "sin_datos": "Sin datos de cuota",

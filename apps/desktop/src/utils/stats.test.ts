@@ -6,7 +6,7 @@ const SAMPLE_POOLS: PoolSummary[] = [
   {
     account_id: "acc-1",
     provider: "agy",
-    pool: "claude",
+    pool: "gemini-weekly",
     current_percent_used: 60,
     tokens_used: 600_000,
     tokens_limit: 1_000_000,
@@ -19,7 +19,7 @@ const SAMPLE_POOLS: PoolSummary[] = [
   {
     account_id: "acc-2",
     provider: "agy",
-    pool: "claude",
+    pool: "gemini-weekly",
     current_percent_used: 20,
     tokens_used: 200_000,
     tokens_limit: 1_000_000,

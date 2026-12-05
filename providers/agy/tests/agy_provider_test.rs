@@ -1,33 +1,19 @@
-//! Tests de provider agy — usan salida fake del formato real verificado.
-//!
-//! Formato real verificado (2026-11-25):
-//! ```text
-//! Quota:
-//! Gemini Models          Weekly Limit Remaining     100%  2026-12-01 19:19 CST
-//! Claude and GPT models  Weekly Limit Remaining     49%   2026-12-01 18:57 CST
-//! Claude and GPT models  Five Hour Limit Remaining  49%   2026-11-24 23:57 CST
-//! ```
+//! Tests de provider agy — usan salida fake de los formatos reales verificados.
 
 use ai_keyvault_provider_agy::quota::{parse_usage_output, AgyPool};
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Test 1: Parsear salida con cuota parcial — formato local con 3 pools
+// Test 1: Parsear salida legacy con cuota parcial — solo pool Gemini
 // ─────────────────────────────────────────────────────────────────────────────
 #[test]
 fn test_parse_usage_con_cuota_parcial() {
     let fake_output = "\
 Quota:
 Gemini Models          Weekly Limit Remaining     98%   2026-12-01 19:19 CST
-Claude and GPT models  Weekly Limit Remaining     62%   2026-12-01 18:57 CST
-Claude and GPT models  Five Hour Limit Remaining  62%   2026-11-24 23:57 CST
 ";
 
     let readings = parse_usage_output(fake_output).expect("Debe parsear correctamente");
-    assert_eq!(
-        readings.len(),
-        3,
-        "Deben existir 3 pools (gemini-weekly, claude-gpt-weekly, claude-gpt-5h)"
-    );
+    assert_eq!(readings.len(), 1, "Debe existir 1 pool (gemini-weekly)");
 
     let gemini = readings.iter().find(|r| r.pool == AgyPool::Gemini).unwrap();
     assert!(
@@ -40,29 +26,6 @@ Claude and GPT models  Five Hour Limit Remaining  62%   2026-11-24 23:57 CST
         gemini.reset_at.is_some(),
         "Gemini debe tener reset_at cuando hay consumo"
     );
-
-    let claude_weekly = readings
-        .iter()
-        .find(|r| r.pool == AgyPool::ClaudeGpt && r.window == "weekly")
-        .unwrap();
-    assert!(
-        (claude_weekly.percent_remaining - 62.0).abs() < 0.01,
-        "% Claude weekly incorrecto: {}",
-        claude_weekly.percent_remaining
-    );
-
-    let claude_5h = readings
-        .iter()
-        .find(|r| r.pool == AgyPool::ClaudeGpt && r.window == "5h")
-        .unwrap();
-    assert!(
-        (claude_5h.percent_remaining - 62.0).abs() < 0.01,
-        "% Claude 5h incorrecto: {}",
-        claude_5h.percent_remaining
-    );
-    assert_eq!(claude_5h.window, "5h", "Claude 5h debe tener window='5h'");
-
-    // account_email se setea por el caller, no por parse_usage_output
     assert!(gemini.account_email.is_none());
 }
 
@@ -73,26 +36,23 @@ Claude and GPT models  Five Hour Limit Remaining  62%   2026-11-24 23:57 CST
 fn test_parse_usage_cuota_completa() {
     let fake_output = "\
 Gemini Models          Weekly Limit Remaining     100%  2026-12-01 19:19 CST
-Claude and GPT models  Weekly Limit Remaining     100%  2026-12-01 18:57 CST
-Claude and GPT models  Five Hour Limit Remaining  100%  2026-11-24 23:57 CST
 ";
 
     let readings = parse_usage_output(fake_output).expect("Debe parsear cuota al 100%");
-    assert_eq!(readings.len(), 3);
+    assert_eq!(readings.len(), 1);
 
-    for r in &readings {
-        assert!(
-            (r.percent_remaining - 100.0).abs() < 0.01,
-            "% debe ser 100.0, got {}",
-            r.percent_remaining
-        );
-        assert!(
-            (r.percent_used - 0.0).abs() < 0.01,
-            "% usado debe ser 0.0, got {}",
-            r.percent_used
-        );
-        assert!(r.reset_at.is_some(), "reset_at debe estar presente");
-    }
+    let r = &readings[0];
+    assert!(
+        (r.percent_remaining - 100.0).abs() < 0.01,
+        "% debe ser 100.0, got {}",
+        r.percent_remaining
+    );
+    assert!(
+        (r.percent_used - 0.0).abs() < 0.01,
+        "% usado debe ser 0.0, got {}",
+        r.percent_used
+    );
+    assert!(r.reset_at.is_some(), "reset_at debe estar presente");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -100,32 +60,22 @@ Claude and GPT models  Five Hour Limit Remaining  100%  2026-11-24 23:57 CST
 // ─────────────────────────────────────────────────────────────────────────────
 #[test]
 fn test_reset_at_es_iso8601_valido() {
-    // Usar formato ISO (soportado como fallback)
-    let fake_output = "Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-02T00:32:25Z\nClaude and GPT models\tWeekly Limit Remaining\t95%\t2026-12-02T00:29:10Z\n";
+    let fake_output = "Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-02T00:32:25Z\n";
 
     let readings = parse_usage_output(fake_output).expect("Debe parsear");
-    let gemini = readings.iter().find(|r| r.pool == AgyPool::Gemini).unwrap();
-    let claude = readings
-        .iter()
-        .find(|r| r.pool == AgyPool::ClaudeGpt)
-        .unwrap();
+    assert_eq!(readings.len(), 1);
+    let gemini = &readings[0];
 
     if let Some(ref reset) = gemini.reset_at {
         let parsed: chrono::DateTime<chrono::Utc> =
             chrono::DateTime::parse_from_rfc3339(reset).unwrap().into();
         assert!(
-            parsed > chrono::Utc::now(),
-            "reset_at de Gemini debe estar en el futuro"
+            parsed > chrono::Utc::now() - chrono::Duration::days(3650),
+            "reset_at debe ser fecha RFC3339 válida"
         );
         assert_eq!(reset, "2026-12-02T00:32:25Z");
     } else {
         panic!("Gemini debe tener reset_at");
-    }
-
-    if let Some(ref reset) = claude.reset_at {
-        assert_eq!(reset, "2026-12-02T00:29:10Z");
-    } else {
-        panic!("Claude debe tener reset_at");
     }
 }
 
@@ -136,23 +86,15 @@ fn test_reset_at_es_iso8601_valido() {
 fn test_reset_at_formato_local() {
     let fake_output = "\
 Gemini Models          Weekly Limit Remaining     50%  2026-12-01 19:19 CST
-Claude and GPT models  Five Hour Limit Remaining  80%  2026-11-24 23:57 CST
 ";
 
     let readings = parse_usage_output(fake_output).expect("Debe parsear");
-    let gemini = readings.iter().find(|r| r.pool == AgyPool::Gemini).unwrap();
-    let claude = readings
-        .iter()
-        .find(|r| r.pool == AgyPool::ClaudeGpt)
-        .unwrap();
-
+    assert_eq!(readings.len(), 1);
     assert_eq!(
-        gemini.reset_at.as_deref(),
+        readings[0].reset_at.as_deref(),
         Some("2026-12-01 19:19 CST"),
         "Debe guardar el timestamp local tal como viene"
     );
-    assert_eq!(claude.window, "5h");
-    assert!(claude.reset_at.is_some());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -198,7 +140,7 @@ fn test_parse_usage_salida_vacia_devuelve_error() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Test 7: Líneas irrelevantes y header "Quota:" se ignoran
+// Test 7: Líneas irrelevantes se ignoran y solo se extrae Gemini
 // ─────────────────────────────────────────────────────────────────────────────
 #[test]
 fn test_parse_usage_ignora_lineas_irrelevantes() {
@@ -207,18 +149,72 @@ Quota:
 Some random header
 Gemini Models          Weekly Limit Remaining  75%  2026-12-01 19:19 CST
 Otro texto ignorado
-Claude and GPT models  Weekly Limit Remaining  80%  2026-12-01 18:57 CST
-Claude and GPT models  Five Hour Limit Remaining  80%  2026-11-24 23:57 CST
 Final line
 ";
 
-    let readings = parse_usage_output(fake_output).expect("Debe parsear 3 pools");
-    assert_eq!(readings.len(), 3);
-    assert!(readings.iter().any(|r| r.pool == AgyPool::Gemini));
-    assert!(readings
-        .iter()
-        .any(|r| r.pool == AgyPool::ClaudeGpt && r.window == "weekly"));
-    assert!(readings
-        .iter()
-        .any(|r| r.pool == AgyPool::ClaudeGpt && r.window == "5h"));
+    let readings = parse_usage_output(fake_output).expect("Debe parsear 1 pool");
+    assert_eq!(readings.len(), 1);
+    assert_eq!(readings[0].pool, AgyPool::Gemini);
+    assert_eq!(readings[0].window, "weekly");
+    assert!((readings[0].percent_remaining - 75.0).abs() < 0.01);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Test 8: Nuevo formato multi-línea (/usage 2026-12) con Quota available
+// ─────────────────────────────────────────────────────────────────────────────
+#[test]
+fn test_parse_usage_nuevo_formato_disponible() {
+    let fake_output = "\
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+└ Models & Quota
+
+  Account: test@gmail.com
+
+GEMINI MODELS
+  Models within this group: Gemini 4 Hydrogen
+
+  Weekly Limit Remaining
+    [██████████████████████████████████████████████████] 100.00%
+    Quota available
+
+
+  │Within each group, models share a weekly limit.
+";
+
+    let readings = parse_usage_output(fake_output).expect("Debe parsear nuevo formato");
+    assert_eq!(readings.len(), 1);
+    assert_eq!(readings[0].pool, AgyPool::Gemini);
+    assert_eq!(readings[0].window, "weekly");
+    assert!((readings[0].percent_remaining - 100.0).abs() < 0.01);
+    assert!((readings[0].percent_used - 0.0).abs() < 0.01);
+    assert!(readings[0].reset_at.is_none());
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Test 9: Nuevo formato multi-línea (/usage 2026-12) con Refreshes in 5d 15h 14m
+// ─────────────────────────────────────────────────────────────────────────────
+#[test]
+fn test_parse_usage_nuevo_formato_refreshes_in() {
+    let fake_output = "\
+└ Models & Quota
+
+  Account: test2@gmail.com
+
+GEMINI MODELS
+  Models within this group: Gemini 4 Hydrogen
+
+  Weekly Limit Remaining
+    [██████████████████████████████████████████████████] 99.30%
+    Refreshes in 5d 15h 14m
+";
+
+    let readings = parse_usage_output(fake_output).expect("Debe parsear nuevo formato");
+    assert_eq!(readings.len(), 1);
+    assert_eq!(readings[0].pool, AgyPool::Gemini);
+    assert_eq!(readings[0].window, "weekly");
+    assert!((readings[0].percent_remaining - 99.30).abs() < 0.01);
+    assert!((readings[0].percent_used - 0.70).abs() < 0.01);
+    let reset = readings[0].reset_at.as_ref().expect("Debe tener reset_at");
+    let parsed = chrono::DateTime::parse_from_rfc3339(reset).expect("Debe ser RFC3339 válido");
+    assert!(parsed > chrono::Utc::now() + chrono::Duration::days(5));
 }

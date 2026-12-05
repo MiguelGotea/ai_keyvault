@@ -3,7 +3,7 @@
 //! Responsabilidades:
 //! - Leer / escribir credenciales desde Windows Credential Manager (`gemini:antigravity`).
 //! - Verificar que el token sea válido ejecutando `agy models` (sin consumir cuota).
-//! - Parsear la salida de `agy /usage` para leer cuota de los dos pools.
+//! - Parsear la salida de `agy /usage` para leer cuota del pool Gemini.
 //! - Revertir un cambio de cuenta si la verificación falla.
 //!
 //! **Nota de seguridad:** este módulo nunca escribe tokens en disco ni en logs.

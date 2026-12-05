@@ -45,7 +45,7 @@ pub struct QuotaSnapshot {
     /// Proveedor: "agy" o "codex".
     pub provider: String,
 
-    /// Pool: "gemini", "claude_gpt", "default".
+    /// Pool: "gemini-weekly", "default".
     pub pool: String,
 
     /// Tokens usados (aproximado — para agy se calcula como porcentaje × límite estimado).

@@ -57,7 +57,7 @@ fn cooldown_no_afecta_claves_distintas() {
     store.mark_alerted("a@b.com:gemini-weekly:Warn");
 
     // Clave diferente (pool distinto) no debe estar en cooldown
-    assert!(!store.is_cooling_down("a@b.com:claude-gpt-weekly:Warn", 60));
+    assert!(!store.is_cooling_down("a@b.com:gemini-weekly:Critical", 60));
 }
 
 #[test]
@@ -77,8 +77,8 @@ fn cooldown_cero_minutos_siempre_permite() {
 fn dos_cuentas_distintas_generan_alertas_independientes() {
     let config = test_config();
     let readings = vec![
-        reading("cuenta1@gmail.com", "claude-gpt-weekly", 85.0),
-        reading("cuenta2@gmail.com", "claude-gpt-weekly", 85.0),
+        reading("cuenta1@gmail.com", "gemini-weekly", 85.0),
+        reading("cuenta2@gmail.com", "gemini-weekly", 85.0),
     ];
     let events = detect_alerts(&readings, &config);
     assert_eq!(events.len(), 2);
@@ -97,7 +97,7 @@ fn umbral_warn_exacto_genera_alerta() {
 #[test]
 fn umbral_crit_exacto_genera_critico() {
     let config = test_config(); // crit_threshold = 95.0
-    let readings = vec![reading("a@b.com", "claude-gpt-5h", 95.0)];
+    let readings = vec![reading("a@b.com", "gemini-weekly", 95.0)];
     let events = detect_alerts(&readings, &config);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].level, AlertLevel::Critical);

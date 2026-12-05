@@ -362,9 +362,9 @@ mod tests {
     #[test]
     fn test_burn_rate_simple_y_proyeccion() {
         let samples = vec![
-            sample("claude-gpt-weekly", 20.0, "2026-11-25T00:00:00Z"),
-            sample("claude-gpt-weekly", 30.0, "2026-11-25T02:00:00Z"),
-            sample("claude-gpt-weekly", 40.0, "2026-11-25T04:00:00Z"),
+            sample("gemini-weekly", 20.0, "2026-11-25T00:00:00Z"),
+            sample("gemini-weekly", 30.0, "2026-11-25T02:00:00Z"),
+            sample("gemini-weekly", 40.0, "2026-11-25T04:00:00Z"),
         ];
 
         let summaries = summarize_pools(&samples);
@@ -380,11 +380,11 @@ mod tests {
     #[test]
     fn test_burn_rate_ignora_reset_de_cuota() {
         let samples = vec![
-            sample("claude-gpt-5h", 80.0, "2026-11-25T00:00:00Z"),
-            sample("claude-gpt-5h", 90.0, "2026-11-25T01:00:00Z"),
+            sample("gemini-weekly", 80.0, "2026-11-25T00:00:00Z"),
+            sample("gemini-weekly", 90.0, "2026-11-25T01:00:00Z"),
             // Reset aquí (baja de 90 a 5)
-            sample("claude-gpt-5h", 5.0, "2026-11-25T02:00:00Z"),
-            sample("claude-gpt-5h", 15.0, "2026-11-25T03:00:00Z"),
+            sample("gemini-weekly", 5.0, "2026-11-25T02:00:00Z"),
+            sample("gemini-weekly", 15.0, "2026-11-25T03:00:00Z"),
         ];
 
         let summaries = summarize_pools(&samples);

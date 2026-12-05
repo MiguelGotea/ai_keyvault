@@ -188,5 +188,17 @@ pub async fn init_db(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
+    // 11. Limpieza de pools obsoletos de Claude / 3P (agy ahora solo tiene Gemini)
+    let _ = sqlx::query(
+        "DELETE FROM quota_readings WHERE provider = 'agy' AND (pool LIKE 'claude%' OR pool LIKE '3p%')",
+    )
+    .execute(pool)
+    .await;
+    let _ = sqlx::query(
+        "DELETE FROM alert_log WHERE provider = 'agy' AND (pool LIKE 'claude%' OR pool LIKE '3p%')",
+    )
+    .execute(pool)
+    .await;
+
     Ok(())
 }

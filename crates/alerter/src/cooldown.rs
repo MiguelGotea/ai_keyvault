@@ -88,9 +88,9 @@ mod tests {
         let old = Utc::now() - Duration::minutes(120);
         store
             .last_alerted
-            .insert("a@b.com:claude-gpt-weekly:Critical".to_string(), old);
+            .insert("a@b.com:gemini-weekly:Critical".to_string(), old);
         assert!(
-            !store.is_cooling_down("a@b.com:claude-gpt-weekly:Critical", 60),
+            !store.is_cooling_down("a@b.com:gemini-weekly:Critical", 60),
             "Cooldown de 1h debe haber expirado"
         );
     }
@@ -100,6 +100,6 @@ mod tests {
         let mut store = CooldownStore::default();
         store.mark_alerted("a@b.com:gemini-weekly:Warn");
         // Otra clave no debe estar en cooldown
-        assert!(!store.is_cooling_down("a@b.com:claude-gpt-weekly:Warn", 60));
+        assert!(!store.is_cooling_down("a@b.com:gemini-weekly:Critical", 60));
     }
 }

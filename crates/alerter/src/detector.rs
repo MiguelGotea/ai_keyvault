@@ -59,7 +59,7 @@ mod tests {
     #[test]
     fn test_alerta_warn_80_pct() {
         let config = AlertConfig::for_test();
-        let readings = vec![make_reading("a@b.com", "claude-gpt-weekly", 82.0)];
+        let readings = vec![make_reading("a@b.com", "gemini-weekly", 82.0)];
         let events = detect_alerts(&readings, &config);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].level, AlertLevel::Warn);
@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn test_alerta_critica_95_pct() {
         let config = AlertConfig::for_test();
-        let readings = vec![make_reading("a@b.com", "claude-gpt-5h", 97.5)];
+        let readings = vec![make_reading("a@b.com", "gemini-weekly", 97.5)];
         let events = detect_alerts(&readings, &config);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].level, AlertLevel::Critical);
@@ -79,8 +79,8 @@ mod tests {
         let config = AlertConfig::for_test();
         let readings = vec![
             make_reading("a@b.com", "gemini-weekly", 10.0),
-            make_reading("a@b.com", "claude-gpt-weekly", 85.0),
-            make_reading("a@b.com", "claude-gpt-5h", 96.0),
+            make_reading("b@c.com", "gemini-weekly", 85.0),
+            make_reading("c@d.com", "gemini-weekly", 96.0),
         ];
         let events = detect_alerts(&readings, &config);
         assert_eq!(events.len(), 2);

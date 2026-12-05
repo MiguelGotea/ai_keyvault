@@ -190,7 +190,7 @@ pub struct PingNeedItem {
 pub struct PostPingPayload {
     pub account_id: String,
     pub provider: String,
-    /// Pool al que corresponde el ping (ej: "gemini-weekly", "claude-gpt-weekly").
+    /// Pool al que corresponde el ping (ej: "gemini-weekly").
     pub pool: String,
     pub device_id: String,
     pub success: bool,

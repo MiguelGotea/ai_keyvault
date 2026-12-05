@@ -571,7 +571,7 @@ pub async fn get_stats_export(
 pub struct PostPingBody {
     pub account_id: String,
     pub provider: Option<String>,
-    /// Pool al que corresponde el ping (ej: "gemini-weekly", "claude-gpt-weekly").
+    /// Pool al que corresponde el ping (ej: "gemini-weekly").
     /// Requerido para filtrar correctamente por pool en get_pings_needs.
     pub pool: Option<String>,
     pub device_id: String,

@@ -62,10 +62,9 @@ pub fn collect_agy(device_id: &str) -> Result<Vec<QuotaSnapshot>> {
     let snapshots = readings
         .into_iter()
         .map(|r| {
-            // Nombre del pool = "{provider_base}-{window}", ej: "gemini-weekly", "claude-gpt-5h"
+            // Nombre del pool = "{provider_base}-{window}", ej: "gemini-weekly"
             let provider_base = match r.pool {
                 AgyPool::Gemini => "gemini",
-                AgyPool::ClaudeGpt => "claude-gpt",
             };
             let pool = format!("{}-{}", provider_base, r.window);
             let tokens_used = ((r.percent_used / 100.0) * AGY_ESTIMATED_LIMIT as f64) as i64;

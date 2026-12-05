@@ -50,7 +50,7 @@ pub async fn execute_real_ping(
     vault_state: State<'_, VaultState>,
     account_id: String,
     provider: String,
-    // Pool al que corresponde el ping (ej: "gemini-weekly", "claude-gpt-weekly").
+    // Pool al que corresponde el ping (ej: "gemini-weekly").
     // Se registra en ping_log para saber qué pool fue pingeado y no repetir innecesariamente.
     pool: String,
     device_id: String,
@@ -302,11 +302,10 @@ fn read_quota_post_ping(
 }
 
 /// Parsea la salida de `agy --print /usage` y devuelve payloads JSON para el VPS.
-/// Formato esperado (una línea por pool):
+/// Soporta tanto el formato multi-línea (`GEMINI MODELS` / `Weekly Limit Remaining` / `99.30%` /
+/// `Refreshes in 5d 15h 14m` o `Quota available`) como el formato de una línea:
 /// ```text
 /// Gemini Models          Weekly Limit Remaining     100%  2026-12-01 19:19 CST
-/// Claude and GPT models  Weekly Limit Remaining     49%   2026-12-01 18:57 CST
-/// Claude and GPT models  Five Hour Limit Remaining  49%   2026-11-24 23:57 CST
 /// ```
 fn parse_quota_to_payloads(
     text: &str,
@@ -315,68 +314,16 @@ fn parse_quota_to_payloads(
     device_id: &str,
 ) -> Vec<serde_json::Value> {
     let mut payloads = Vec::new();
-    for line in text.lines() {
-        let lower = line.trim().to_lowercase();
-        if lower.is_empty() {
-            continue;
-        }
+    let now = chrono::Utc::now();
 
-        // Identificar pool por inicio de línea
-        let (pool_base, window) = if lower.starts_with("gemini") {
-            ("gemini", "weekly")
-        } else if lower.starts_with("claude") && lower.contains("five hour") {
-            ("claude-gpt", "5h")
-        } else if lower.starts_with("claude") {
-            ("claude-gpt", "weekly")
-        } else {
-            continue;
-        };
-
-        let pool = format!("{pool_base}-{window}");
-
-        // Extraer porcentaje: buscar token que termina en '%'
-        let percent_remaining: f64 = line
-            .split_whitespace()
-            .find(|t| t.ends_with('%'))
-            .and_then(|t| t.trim_end_matches('%').parse().ok())
-            .unwrap_or(100.0);
+    let push_payload = |payloads: &mut Vec<serde_json::Value>,
+                        window: &str,
+                        percent_remaining: f64,
+                        reset_time: Option<String>| {
+        let pool = format!("gemini-{window}");
         let percent_used = 100.0 - percent_remaining;
-
-        // Extraer timestamp: buscar token "YYYY-MM-DD" y los siguientes (HH:MM TZ)
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let reset_time: Option<String> = tokens
-            .iter()
-            .enumerate()
-            .find(|(_, t)| {
-                t.len() >= 10
-                    && t.starts_with("20")
-                    && t.chars().nth(4) == Some('-')
-                    && t.chars().nth(7) == Some('-')
-            })
-            .map(|(i, t)| {
-                if t.contains('T') {
-                    // ISO 8601 completo en un solo token
-                    t.to_string()
-                } else if i + 2 < tokens.len() {
-                    // Formato local: "YYYY-MM-DD HH:MM TZ"
-                    format!("{} {} {}", t, tokens[i + 1], tokens[i + 2])
-                } else {
-                    t.to_string()
-                }
-            })
-            // Filtrar epoch (1970-01-01): agy lo emite para pools sin historial de uso.
-            // Lo tratamos como "sin fecha" → null para no confundir al usuario.
-            .and_then(|ts| {
-                if ts.starts_with("1970") {
-                    None
-                } else {
-                    Some(ts)
-                }
-            });
-
         const ESTIMATED_LIMIT: i64 = 1_000_000;
         let tokens_used = ((percent_used / 100.0) * ESTIMATED_LIMIT as f64) as i64;
-
         payloads.push(serde_json::json!({
             "account_id":    account_id,
             "provider":      provider,
@@ -387,12 +334,125 @@ fn parse_quota_to_payloads(
             "reset_time":    reset_time,
             "source":        device_id,
         }));
-
         info!(
             "📊 Cuota post-ping leída: {} {} → {:.1}% usado",
             account_id, pool, percent_used
         );
+    };
+
+    let mut in_gemini_block = false;
+    let mut block_window = "weekly";
+    let mut block_pct: Option<f64> = None;
+    let mut block_reset: Option<String> = None;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+
+        if lower.starts_with("gemini") {
+            if in_gemini_block {
+                if let Some(pct) = block_pct.take() {
+                    push_payload(&mut payloads, block_window, pct, block_reset.take());
+                }
+                in_gemini_block = false;
+            }
+
+            let window = if lower.contains("five hour") { "5h" } else { "weekly" };
+            let pct_same_line: Option<f64> = trimmed
+                .split_whitespace()
+                .find(|t| t.ends_with('%'))
+                .and_then(|t| t.trim_end_matches('%').parse().ok());
+
+            if let Some(percent_remaining) = pct_same_line {
+                let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+                let reset_time: Option<String> = tokens
+                    .iter()
+                    .enumerate()
+                    .find(|(_, t)| {
+                        t.len() >= 10
+                            && t.starts_with("20")
+                            && t.chars().nth(4) == Some('-')
+                            && t.chars().nth(7) == Some('-')
+                    })
+                    .map(|(i, t)| {
+                        if t.contains('T') {
+                            t.to_string()
+                        } else if i + 2 < tokens.len() {
+                            format!("{} {} {}", t, tokens[i + 1], tokens[i + 2])
+                        } else {
+                            t.to_string()
+                        }
+                    })
+                    .and_then(|ts| if ts.starts_with("1970") { None } else { Some(ts) });
+
+                push_payload(&mut payloads, window, percent_remaining, reset_time);
+            } else {
+                in_gemini_block = true;
+                block_window = window;
+                block_pct = None;
+                block_reset = None;
+            }
+            continue;
+        }
+
+        if in_gemini_block {
+            if trimmed.starts_with('│') || trimmed.starts_with('─') || trimmed.starts_with('└') {
+                if let Some(pct) = block_pct.take() {
+                    push_payload(&mut payloads, block_window, pct, block_reset.take());
+                }
+                in_gemini_block = false;
+                continue;
+            }
+
+            if lower.contains("five hour") {
+                block_window = "5h";
+            } else if lower.contains("weekly") {
+                block_window = "weekly";
+            }
+
+            if let Some(pct) = trimmed
+                .split_whitespace()
+                .find(|t| t.ends_with('%'))
+                .and_then(|t| t.trim_end_matches('%').parse::<f64>().ok())
+            {
+                block_pct = Some(pct);
+            }
+
+            if lower.starts_with("refreshes in ") {
+                let mut days: i64 = 0;
+                let mut hours: i64 = 0;
+                let mut mins: i64 = 0;
+                for tok in lower.split_whitespace().skip(2) {
+                    if let Some(v) = tok.strip_suffix('d').and_then(|s| s.parse::<i64>().ok()) {
+                        days = v;
+                    } else if let Some(v) = tok.strip_suffix('h').and_then(|s| s.parse::<i64>().ok()) {
+                        hours = v;
+                    } else if let Some(v) = tok.strip_suffix('m').and_then(|s| s.parse::<i64>().ok()) {
+                        mins = v;
+                    }
+                }
+                if days > 0 || hours > 0 || mins > 0 {
+                    let target = now
+                        + chrono::Duration::days(days)
+                        + chrono::Duration::hours(hours)
+                        + chrono::Duration::minutes(mins);
+                    block_reset = Some(target.to_rfc3339());
+                }
+            } else if lower.contains("quota available") {
+                block_reset = None;
+            }
+        }
     }
+
+    if in_gemini_block {
+        if let Some(pct) = block_pct.take() {
+            push_payload(&mut payloads, block_window, pct, block_reset.take());
+        }
+    }
+
     payloads
 }
 
@@ -464,12 +524,10 @@ fn delete_cred_from_credman() {
     }
 }
 
-/// Consulta `agy models` y devuelve el ID del modelo adecuado para el pool.
+/// Consulta `agy models` y devuelve el ID del modelo Gemini adecuado para el pool.
 ///
 /// La salida de `agy models` tiene el formato "id\tNombre legible" por línea:
-///   gemini-3.8-flash-medium    Gemini 3.8 Flash (Medium)
-///   claude-sonnet-4-6          Claude Sonnet 4.6 (Thinking)
-///   gpt-oss-120b-medium        GPT-OSS 120B (Medium)
+///   gemini-4-hydrogen-medium   Gemini 4 Hydrogen (Medium)
 ///
 /// El ID se pasa luego con `agy --model <id> -p "k"` para que el ping use
 /// el modelo correcto sin modificar la configuración persistente de agy.
@@ -481,19 +539,12 @@ fn select_model_id_for_pool(pool: &str) -> Option<String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let is_gemini = pool.starts_with("gemini");
-        let is_claude = pool.starts_with("claude") || pool.starts_with("3p");
-
-        if !is_gemini && !is_claude {
+        if !pool.starts_with("gemini") {
             return None; // codex u otro proveedor: no aplica
         }
 
-        // IDs de fallback conocidos si `agy models` falla
-        let fallback_id = if is_gemini {
-            "gemini-3.8-flash-medium"
-        } else {
-            "claude-sonnet-4-6"
-        };
+        // ID de fallback conocido si `agy models` falla
+        let fallback_id = "gemini-4-hydrogen-medium";
 
         // Ejecutar `agy models` — la salida contiene "id\tNombre" por línea
         let model_id = match std::process::Command::new("agy")
@@ -514,16 +565,10 @@ fn select_model_id_for_pool(pool: &str) -> Option<String> {
                         let id = l.splitn(2, '\t').next()?.trim();
                         if id.is_empty() { None } else { Some(id.to_string()) }
                     })
-                    .find(|id| {
-                        if is_gemini {
-                            id.starts_with("gemini")
-                        } else {
-                            id.starts_with("claude") || id.starts_with("gpt")
-                        }
-                    })
+                    .find(|id| id.starts_with("gemini"))
                     .unwrap_or_else(|| {
                         warn!(
-                            "⚠️ No se encontró modelo para pool '{}' en 'agy models'. \
+                            "⚠️ No se encontró modelo Gemini para pool '{}' en 'agy models'. \
                              Usando fallback '{}'",
                             pool, fallback_id
                         );
